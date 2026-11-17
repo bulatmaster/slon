@@ -179,7 +179,7 @@ groups:
     working_dir: "/home/bulat/Projects/denis_arslanov/estatemarket"
     theme:
       bg: "#b48ead"
-  - name: "solum estates "
+  - name: "solum estates"
     working_dir: "/home/bulat/Projects/denis_arslanov/solum estates "
     theme:
       bg: "#d08770"
