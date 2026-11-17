@@ -1,5 +1,5 @@
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..8d27ae0 100644
+index 6217de3..ead06e1 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -41,7 +41,44 @@ index 6217de3..8d27ae0 100644
  	if dirCode != "" {
  		return dirCode
  	}
-@@ -14956,6 +14972,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -4689,7 +4705,7 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+ 				// in sync. captureCWDIdentity no-ops (no disk write) when unchanged.
+ 				c.captureCWDIdentity(key, windows[i].Group, windows[i].Pinned)
+ 			} else if rec, recOK := c.getCWDColorMapping(key); recOK {
+-				if g := strings.TrimSpace(rec.Group); g != "" && windows[i].Group != g {
++				if g := strings.TrimSpace(rec.Group); g != "" && windows[i].Group != g && (windows[i].RemoteHost != "" || hasRemoteContentPane(windows[i])) {
+ 					tmuxCmd("set-window-option", "-t", windows[i].ID, "@tabby_group", g).Run()
+ 					windows[i].Group = g
+ 				}
+@@ -4735,6 +4751,27 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+ 		// ssh). No-ops in the steady state and for a just-seeded window.
+ 		c.restoreAppearanceOnTransition(&windows[i], akey)
+ 	}
++	// Local project membership is authoritative on EVERY refresh, after any
++	// inherited/remembered appearance. It must also work while Codex owns the
++	// terminal and Bash has no opportunity to run another prompt hook.
++	for i := range windows {
++		win := &windows[i]
++		if win.RemoteHost != "" || hasRemoteContentPane(*win) {
++			continue
++		}
++		cwd := firstPaneCWD(*win)
++		if cwd == "" {
++			continue
++		}
++		group := c.presetGroupForCWD(cwd)
++		if group == "" {
++			group = "Default"
++		}
++		if win.Group != group {
++			tmuxCmd("set-window-option", "-t", win.ID, "@tabby_group", group).Run()
++			win.Group = group
++		}
++	}
+ }
+ 
+ // remoteHostAppearance returns the color/icon/group configured for an ssh/mosh
+@@ -14956,6 +14993,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -58,7 +95,7 @@ index 6217de3..8d27ae0 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -23566,6 +23592,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23613,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
