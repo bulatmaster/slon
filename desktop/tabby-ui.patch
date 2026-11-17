@@ -1,0 +1,105 @@
+diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
+index 6217de3..8d27ae0 100644
+--- a/cmd/tabby/internal/daemon/coordinator.go
++++ b/cmd/tabby/internal/daemon/coordinator.go
+@@ -960,7 +960,7 @@ type Coordinator struct {
+ 	aiBellUntil   map[string]int64 // window ID → unix timestamp when bell expires (window-level)
+ 	bellDismissed map[string]bool  // window ID → bell viewed and dismissed; suppresses stale tmux window_bell_flag
+ 	aiWorking     map[string]bool  // pane ID → pane body showed a live progress line (cached, see paneWorking)
+-	aiWorkingAt map[string]int64 // pane ID → unix timestamp aiWorking was last measured
++	aiWorkingAt   map[string]int64 // pane ID → unix timestamp aiWorking was last measured
+ 
+ 	// Callback to sync sidebar client widths in the server's client map.
+ 	// Called after a width change (e.g. grow/shrink) to update server-side Width
+@@ -4248,6 +4248,19 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
+ 	if isRawWindowID(name) {
+ 		name = "~" // automatic-rename hasn't fired yet
+ 	}
++	// Local UI: use the terminal title supplied by Codex instead of a directory code.
++	if win.NameLocked && !isGenericTabName(win.Name) {
++		return name
++	}
++	for _, pane := range win.Panes {
++		if pane.Command == "codex" && strings.TrimSpace(pane.Title) != "" {
++			title := strings.TrimSpace(pane.Title)
++			if suffix := " | " + filepath.Base(pane.CurrentPath); strings.HasSuffix(title, suffix) {
++				title = strings.TrimSuffix(title, suffix)
++			}
++			return title
++		}
++	}
+ 	summary := strings.TrimSpace(win.AITitle)
+ 
+ 	// 1. A hard user rename is the strongest signal: show it verbatim. (A generic
+@@ -4299,6 +4312,9 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
+ 
+ 	// 3. No summary yet (fresh tab, auto_generate off, or LLM unavailable): show
+ 	//    the deterministic project code. Upgrades to "CODE summary" next tick.
++	if name != "" {
++		return name
++	}
+ 	if dirCode != "" {
+ 		return dirCode
+ 	}
+@@ -14956,6 +14972,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 					fgColor = contrastFg(bgColor, false)
+ 				}
+ 			}
++			// Local UI: color belongs to group headers, selection is monochrome.
++			bgColor, fgColor = "#232629", "#c8c8c8"
++			if isActive {
++				bgColor, fgColor = "#e6e6e6", "#171717"
++			}
++			// Local UI: color belongs to group headers, selection is monochrome.
++			bgColor, fgColor = "#232629", "#c8c8c8"
++			if isActive {
++				bgColor, fgColor = "#e6e6e6", "#171717"
++			}
+ 			// Minimized windows read as dimmed — but NOT when they're the active
+ 			// (selected) window, so a selected minimized tab still shows its active
+ 			// state like any other tab. Blend the fg ~50% toward the row bg so the
+@@ -23566,6 +23592,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+ }
+ 
+ func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
++	if c.config.Sidebar.Theme == "dark" {
++		return c.applyBackgroundFill(content, toHex, width)
++	}
+ 	if width < 1 || strings.Contains(content, "\n") ||
+ 		len(fromHex) != 7 || fromHex[0] != '#' || len(toHex) != 7 || toHex[0] != '#' {
+ 		return c.applyBackgroundFill(content, fromHex, width)
+diff --git a/cmd/tabby/internal/daemon/dashboard.go b/cmd/tabby/internal/daemon/dashboard.go
+index e898950..ad1eed9 100644
+--- a/cmd/tabby/internal/daemon/dashboard.go
++++ b/cmd/tabby/internal/daemon/dashboard.go
+@@ -998,7 +998,8 @@ func (c *Coordinator) applyNativeBorders(winID, groupName string) {
+ 			activeBg = "#3498db"
+ 		}
+ 	}
+-	inactiveBg := lightenHex(activeBg, 0.60)
++	activeBg = "#303438" // Local UI: color is reserved for group labels.
++	inactiveBg := "#303438"
+ 
+ 	// Make the border TEXT contrast-aware against its own border bg, so the pane
+ 	// titlebar reads the same as the sidebar tab (dark text on a light tab colour,
+diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go
+index a5653da..b58a186 100644
+--- a/pkg/colors/themes.go
++++ b/pkg/colors/themes.go
+@@ -565,11 +565,14 @@ var Themes = map[string]Theme{
+ 
+ 	// Default dark theme (backward compatible)
+ 	"dark": {
+-		Name:        "Dark",
++		Name:            "Dark",
++		ButtonPrimaryBg: "#383c40", ButtonPrimaryFg: "#eeeeee",
++		ButtonSecondaryBg: "#383c40", ButtonSecondaryFg: "#eeeeee",
++		ButtonDestructiveBg: "#383c40", ButtonDestructiveFg: "#eeeeee",
+ 		Description: "Default dark theme",
+ 		Dark:        true,
+ 
+-		SidebarBg:    "#1a1a2e",
++		SidebarBg:    "#232629",
+ 		HeaderFg:     "#ffffff",
+ 		ActiveFg:     "#ffffff",
+ 		InactiveFg:   "#888888",

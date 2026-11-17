@@ -11,6 +11,7 @@ fi
 if [[ ! -x "$plugin/bin/tabby" ]]; then
     TABBY_RELEASE_BASE_URL=https://github.com/brendandebeasi/tabby/releases/download/v0.2.10 "$plugin/scripts/install.sh"
 fi
+"$root/build-tabby.sh"
 mkdir -p "$HOME/.config/alacritty" "$HOME/.config/agent-terminal/tabby" "$HOME/.local/share/applications"
 link_config() {
     local source=$1 target=$2
