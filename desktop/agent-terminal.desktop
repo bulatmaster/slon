@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Проекты — Alacritty
+Comment=Терминалы агентов с группировкой по проектам
+Exec=alacritty
+Icon=Alacritty
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupNotify=true

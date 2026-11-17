@@ -1,0 +1,233 @@
+groups:
+  - name: "_environment"
+    working_dir: "/home/bulat/Projects/_environment"
+    theme:
+      bg: "#6699cc"
+  - name: "astraimage"
+    working_dir: "/home/bulat/Projects/astraimage"
+    theme:
+      bg: "#a3be8c"
+  - name: "baursak"
+    working_dir: "/home/bulat/Projects/baursak"
+    theme:
+      bg: "#b48ead"
+  - name: "caravan22"
+    working_dir: "/home/bulat/Projects/caravan22"
+    theme:
+      bg: "#d08770"
+  - name: "denis_arslanov"
+    working_dir: "/home/bulat/Projects/denis_arslanov"
+    theme:
+      bg: "#88c0d0"
+  - name: "ilya_bortnikov"
+    working_dir: "/home/bulat/Projects/ilya_bortnikov"
+    theme:
+      bg: "#ebcb8b"
+  - name: "leadgen"
+    working_dir: "/home/bulat/Projects/leadgen"
+    theme:
+      bg: "#6699cc"
+  - name: "magicmoon"
+    working_dir: "/home/bulat/Projects/magicmoon"
+    theme:
+      bg: "#a3be8c"
+  - name: "turborand"
+    working_dir: "/home/bulat/Projects/turborand"
+    theme:
+      bg: "#b48ead"
+  - name: "voenkomat"
+    working_dir: "/home/bulat/Projects/voenkomat"
+    theme:
+      bg: "#d08770"
+  - name: "allcarhistory"
+    working_dir: "/home/bulat/Projects/turborand/allcarhistory"
+    theme:
+      bg: "#88c0d0"
+  - name: "asr_api"
+    working_dir: "/home/bulat/Projects/turborand/asr_api"
+    theme:
+      bg: "#ebcb8b"
+  - name: "bitrix24"
+    working_dir: "/home/bulat/Projects/turborand/bitrix24"
+    theme:
+      bg: "#6699cc"
+  - name: "cayenne"
+    working_dir: "/home/bulat/Projects/turborand/cayenne"
+    theme:
+      bg: "#a3be8c"
+  - name: "crypto"
+    working_dir: "/home/bulat/Projects/turborand/crypto"
+    theme:
+      bg: "#b48ead"
+  - name: "darknet"
+    working_dir: "/home/bulat/Projects/turborand/darknet"
+    theme:
+      bg: "#d08770"
+  - name: "dashboard"
+    working_dir: "/home/bulat/Projects/turborand/dashboard"
+    theme:
+      bg: "#88c0d0"
+  - name: "ecp"
+    working_dir: "/home/bulat/Projects/turborand/ecp"
+    theme:
+      bg: "#ebcb8b"
+  - name: "general_bot"
+    working_dir: "/home/bulat/Projects/turborand/general_bot"
+    theme:
+      bg: "#6699cc"
+  - name: "hh_calls"
+    working_dir: "/home/bulat/Projects/turborand/hh_calls"
+    theme:
+      bg: "#a3be8c"
+  - name: "historyvincars"
+    working_dir: "/home/bulat/Projects/turborand/historyvincars"
+    theme:
+      bg: "#b48ead"
+  - name: "klimat035"
+    working_dir: "/home/bulat/Projects/turborand/klimat035"
+    theme:
+      bg: "#d08770"
+  - name: "laptops"
+    working_dir: "/home/bulat/Projects/turborand/laptops"
+    theme:
+      bg: "#88c0d0"
+  - name: "mail_digest"
+    working_dir: "/home/bulat/Projects/turborand/mail_digest"
+    theme:
+      bg: "#ebcb8b"
+  - name: "mastercard_turbopro"
+    working_dir: "/home/bulat/Projects/turborand/mastercard_turbopro"
+    theme:
+      bg: "#6699cc"
+  - name: "matrix"
+    working_dir: "/home/bulat/Projects/turborand/matrix"
+    theme:
+      bg: "#a3be8c"
+  - name: "msg-parts"
+    working_dir: "/home/bulat/Projects/turborand/msg-parts"
+    theme:
+      bg: "#b48ead"
+  - name: "phone_farm"
+    working_dir: "/home/bulat/Projects/turborand/phone_farm"
+    theme:
+      bg: "#d08770"
+  - name: "redctar"
+    working_dir: "/home/bulat/Projects/turborand/redctar"
+    theme:
+      bg: "#88c0d0"
+  - name: "sale_manager_zp_demo"
+    working_dir: "/home/bulat/Projects/turborand/sale_manager_zp_demo"
+    theme:
+      bg: "#ebcb8b"
+  - name: "server"
+    working_dir: "/home/bulat/Projects/turborand/server"
+    theme:
+      bg: "#6699cc"
+  - name: "snipe"
+    working_dir: "/home/bulat/Projects/turborand/snipe"
+    theme:
+      bg: "#a3be8c"
+  - name: "stkh-dashboard"
+    working_dir: "/home/bulat/Projects/turborand/stkh-dashboard"
+    theme:
+      bg: "#b48ead"
+  - name: "syncopa"
+    working_dir: "/home/bulat/Projects/turborand/syncopa"
+    theme:
+      bg: "#d08770"
+  - name: "telephony_intl"
+    working_dir: "/home/bulat/Projects/turborand/telephony_intl"
+    theme:
+      bg: "#88c0d0"
+  - name: "tender_digest"
+    working_dir: "/home/bulat/Projects/turborand/tender_digest"
+    theme:
+      bg: "#ebcb8b"
+  - name: "turbodrive"
+    working_dir: "/home/bulat/Projects/turborand/turbodrive"
+    theme:
+      bg: "#6699cc"
+  - name: "turboparts_website"
+    working_dir: "/home/bulat/Projects/turborand/turboparts_website"
+    theme:
+      bg: "#a3be8c"
+  - name: "turbopro-am"
+    working_dir: "/home/bulat/Projects/turborand/turbopro-am"
+    theme:
+      bg: "#b48ead"
+  - name: "turborand_website"
+    working_dir: "/home/bulat/Projects/turborand/turborand_website"
+    theme:
+      bg: "#d08770"
+  - name: "vaultwarden"
+    working_dir: "/home/bulat/Projects/turborand/vaultwarden"
+    theme:
+      bg: "#88c0d0"
+  - name: "vpn"
+    working_dir: "/home/bulat/Projects/turborand/vpn"
+    theme:
+      bg: "#ebcb8b"
+  - name: "zzap"
+    working_dir: "/home/bulat/Projects/turborand/zzap"
+    theme:
+      bg: "#6699cc"
+  - name: "bitrix"
+    working_dir: "/home/bulat/Projects/denis_arslanov/bitrix"
+    theme:
+      bg: "#a3be8c"
+  - name: "estatemarket"
+    working_dir: "/home/bulat/Projects/denis_arslanov/estatemarket"
+    theme:
+      bg: "#b48ead"
+  - name: "solum estates "
+    working_dir: "/home/bulat/Projects/denis_arslanov/solum estates "
+    theme:
+      bg: "#d08770"
+  - name: "verdiktum-voen"
+    working_dir: "/home/bulat/Projects/denis_arslanov/verdiktum-voen"
+    theme:
+      bg: "#88c0d0"
+  - name: "voen-zaschita"
+    working_dir: "/home/bulat/Projects/denis_arslanov/voen-zaschita"
+    theme:
+      bg: "#ebcb8b"
+  - name: "Default"
+    pattern: ".*"
+sidebar:
+  theme: dark
+  width_desktop: 32
+  width_tablet: 28
+  width_mobile: 24
+  mobile_max_window_cols: 60
+  tablet_max_window_cols: 100
+  show_empty_groups: false
+  sort_by: group
+  new_tab_button: true
+  new_group_button: true
+  pane_headers: false
+  header:
+    fg: auto
+    bg: auto
+pane_header:
+  enabled: false
+  auto_border: false
+ai:
+  tab_summary:
+    auto_generate: false
+widgets:
+  clock:
+    enabled: false
+  pet:
+    enabled: false
+  git:
+    enabled: false
+  session:
+    enabled: false
+  stats:
+    enabled: false
+  claude:
+    enabled: false
+  kimi:
+    enabled: false
+  teamclaude:
+    enabled: false

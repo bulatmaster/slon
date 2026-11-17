@@ -1,0 +1,29 @@
+# Only shells opened by the dedicated agent-terminal tmux server use this file.
+source "$HOME/.bashrc"
+_agent_terminal_refresh() {
+    local previous_status=$?
+    if [[ ${_agent_terminal_pwd-} != "$PWD" ]]; then
+        _agent_terminal_pwd=$PWD
+        local project_path project_group group=Default
+        while IFS=$'\t' read -r project_path project_group; do
+            if [[ "$PWD" == "$project_path" || "$PWD" == "$project_path/"* ]]; then
+                group=$project_group
+                break
+            fi
+        done < /home/bulat/Projects/_environment/agent-terminal/groups.tsv
+        (
+            sleep 1
+            # A fast second cd must not apply the previous directory's group.
+            [[ $(tmux display-message -p -t "$TMUX_PANE" '#{pane_current_path}') == "$PWD" ]] || exit 0
+            tmux set-window-option -t "$TMUX_PANE" @tabby_group "$group"
+            "$HOME/.local/share/agent-terminal/tabby/scripts/signal-daemon.sh"
+        ) >/dev/null 2>&1 &
+        disown
+    fi
+    return "$previous_status"
+}
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a '* ]]; then
+    PROMPT_COMMAND+=(_agent_terminal_refresh)
+else
+    PROMPT_COMMAND="${PROMPT_COMMAND:+${PROMPT_COMMAND}; }_agent_terminal_refresh"
+fi
