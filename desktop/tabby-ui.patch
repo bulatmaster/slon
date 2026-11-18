@@ -1,5 +1,5 @@
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..d2623d3 100644
+index 6217de3..680f6b3 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -11,7 +11,27 @@ index 6217de3..d2623d3 100644
  
  	// Callback to sync sidebar client widths in the server's client map.
  	// Called after a width change (e.g. grow/shrink) to update server-side Width
-@@ -4248,6 +4248,19 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
+@@ -3066,6 +3066,7 @@ func (c *Coordinator) HandleWindowSelect(activeWindowID string) {
+ 	// bell is an unseen-notification, and this is the user seeing it. The
+ 	// input "?" is deliberately left alone: it marks an unanswered question,
+ 	// and switching to the window doesn't answer it.
++	tmuxCmd("set-option", "-w", "-t", activeWindowID, "-u", "@agent_attention").Run()
+ 	delete(c.aiBellUntil, activeWindowID)
+ 	c.bellDismissed[activeWindowID] = true
+ 	tmuxCmd("set-option", "-w", "-t", activeWindowID, "-u", "@tabby_bell").Run()
+@@ -4243,11 +4244,30 @@ func (c *Coordinator) windowDirCode(win tmux.Window) string {
+ // summary for AI-tool windows in ai_summary_only mode. $HOME / unresolved
+ // windows (no code) fall back to the plain window name. The render may word-wrap
+ // this across up to MaxLines rows; it does NOT apply SSH-host or icon decoration.
+-func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
++func (c *Coordinator) composeTabBaseName(win tmux.Window) (label string) {
++	defer func() {
++		if win.AgentAttention {
++			label = "🔔 " + label
++		}
++	}()
++
+ 	name := win.Name
  	if isRawWindowID(name) {
  		name = "~" // automatic-rename hasn't fired yet
  	}
@@ -31,7 +51,7 @@ index 6217de3..d2623d3 100644
  	summary := strings.TrimSpace(win.AITitle)
  
  	// 1. A hard user rename is the strongest signal: show it verbatim. (A generic
-@@ -4299,6 +4312,9 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
+@@ -4299,6 +4319,9 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
  
  	// 3. No summary yet (fresh tab, auto_generate off, or LLM unavailable): show
  	//    the deterministic project code. Upgrades to "CODE summary" next tick.
@@ -41,7 +61,7 @@ index 6217de3..d2623d3 100644
  	if dirCode != "" {
  		return dirCode
  	}
-@@ -4689,7 +4705,7 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+@@ -4689,7 +4712,7 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
  				// in sync. captureCWDIdentity no-ops (no disk write) when unchanged.
  				c.captureCWDIdentity(key, windows[i].Group, windows[i].Pinned)
  			} else if rec, recOK := c.getCWDColorMapping(key); recOK {
@@ -50,7 +70,7 @@ index 6217de3..d2623d3 100644
  					tmuxCmd("set-window-option", "-t", windows[i].ID, "@tabby_group", g).Run()
  					windows[i].Group = g
  				}
-@@ -4735,6 +4751,27 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+@@ -4735,6 +4758,27 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
  		// ssh). No-ops in the steady state and for a just-seeded window.
  		c.restoreAppearanceOnTransition(&windows[i], akey)
  	}
@@ -78,7 +98,7 @@ index 6217de3..d2623d3 100644
  }
  
  // remoteHostAppearance returns the color/icon/group configured for an ssh/mosh
-@@ -5428,7 +5465,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
+@@ -5428,7 +5472,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
  		}
  	}
  	for _, op := range pendingMoves {
@@ -89,7 +109,18 @@ index 6217de3..d2623d3 100644
  			tmuxRun("move-window", "-s", op.src, "-t", op.dst)
  			continue
  		}
-@@ -14712,6 +14751,9 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -5608,6 +5654,10 @@ func (c *Coordinator) processAIToolStates(preloaded *processTree) []tmuxSetOptio
+ 		// Is an attached client actually looking at this window right now? Not
+ 		// merely the active window of a detached session.
+ 		viewed := viewedWindows[win.ID]
++		if win.Active && win.AgentAttention {
++			win.AgentAttention = false
++			pending = append(pending, tmuxSetOption{windowID: win.ID, key: "@agent_attention", unset: true})
++		}
+ 
+ 		// win.Input arrives straight from the @tabby_input option, so remember
+ 		// whether it was persisted in order to reconcile it below: a question
+@@ -14712,6 +14762,9 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  	for gi, group := range grouped {
  		isLastGroup := gi == numGroups-1
  		theme := group.Theme
@@ -99,7 +130,7 @@ index 6217de3..d2623d3 100644
  
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
-@@ -14956,6 +14998,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14956,6 +15009,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -116,7 +147,7 @@ index 6217de3..d2623d3 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -23566,6 +23618,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23629,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
@@ -233,6 +264,79 @@ index c1fad45..887e002 100644
 +		}
 +	}
 +}
+diff --git a/pkg/tmux/windows.go b/pkg/tmux/windows.go
+index 927cc14..d2e2da7 100644
+--- a/pkg/tmux/windows.go
++++ b/pkg/tmux/windows.go
+@@ -577,28 +577,29 @@ func isPaneBusy(command string) bool {
+ }
+ 
+ type Window struct {
+-	ID          string
+-	Index       int
+-	Name        string
+-	Active      bool
+-	Activity    bool   // Window has unseen activity (monitor-activity)
+-	Bell        bool   // Window has triggered bell
+-	Silence     bool   // Window has been silent (monitor-silence)
+-	Last        bool   // Window was the last active window
+-	Busy        bool   // Window is busy (set via @tabby_busy option by the running process)
+-	Input       bool   // Window needs user input (set via @tabby_input option)
+-	CustomColor string // User-defined tab color (set via @tabby_color option)
+-	Group       string // User-assigned group name (set via @tabby_group option)
+-	Collapsed   bool   // Panes are hidden in sidebar (set via @tabby_collapsed option)
+-	NameLocked  bool   // Window name was hard-locked by an explicit user rename (set via @tabby_name_locked)
+-	SyncWidth   bool   // Sync sidebar width with global setting (set via @tabby_sync_width, default true)
+-	Pinned      bool   // Window is pinned to top of sidebar (set via @tabby_pinned option)
+-	Icon        string // Custom icon/emoji for window (set via @tabby_icon option)
+-	Minimized   bool   // Window is hidden from next/prev cycling (set via @tabby_minimized option)
+-	AITitle     string // AI-supplied display title (set via @tabby_ai_title option, takes precedence over Name)
+-	RemoteHost  string // Hostname if active pane is in an ssh/mosh session; populated by ListWindowsWithPanes
+-	Panes       []Pane
+-	Layout      string // Window layout string from tmux (e.g., "abc1,80x24,0,0{40x24,0,0,1,39x24,41,0,2}")
++	AgentAttention bool // Persistent unread agent notification, cleared on selection.
++	ID             string
++	Index          int
++	Name           string
++	Active         bool
++	Activity       bool   // Window has unseen activity (monitor-activity)
++	Bell           bool   // Window has triggered bell
++	Silence        bool   // Window has been silent (monitor-silence)
++	Last           bool   // Window was the last active window
++	Busy           bool   // Window is busy (set via @tabby_busy option by the running process)
++	Input          bool   // Window needs user input (set via @tabby_input option)
++	CustomColor    string // User-defined tab color (set via @tabby_color option)
++	Group          string // User-assigned group name (set via @tabby_group option)
++	Collapsed      bool   // Panes are hidden in sidebar (set via @tabby_collapsed option)
++	NameLocked     bool   // Window name was hard-locked by an explicit user rename (set via @tabby_name_locked)
++	SyncWidth      bool   // Sync sidebar width with global setting (set via @tabby_sync_width, default true)
++	Pinned         bool   // Window is pinned to top of sidebar (set via @tabby_pinned option)
++	Icon           string // Custom icon/emoji for window (set via @tabby_icon option)
++	Minimized      bool   // Window is hidden from next/prev cycling (set via @tabby_minimized option)
++	AITitle        string // AI-supplied display title (set via @tabby_ai_title option, takes precedence over Name)
++	RemoteHost     string // Hostname if active pane is in an ssh/mosh session; populated by ListWindowsWithPanes
++	Panes          []Pane
++	Layout         string // Window layout string from tmux (e.g., "abc1,80x24,0,0{40x24,0,0,1,39x24,41,0,2}")
+ 
+ 	// AppearanceSeeded reports whether Tabby has already made its one-time
+ 	// "seed color/marker from the remembered per-dir appearance" decision for
+@@ -632,7 +633,7 @@ func ListWindows() ([]Window, error) {
+ 		args = append(args, "-t", sessionTarget)
+ 	}
+ 	args = append(args, "-F",
+-		strings.Join([]string{"#{window_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{window_activity_flag}", "#{window_bell_flag}", "#{window_silence_flag}", "#{window_last_flag}", "#{@tabby_color}", "#{@tabby_group}", "#{@tabby_busy}", "#{@tabby_bell}", "#{@tabby_activity}", "#{@tabby_silence}", "#{@tabby_collapsed}", "#{@tabby_input}", "#{@tabby_name_locked}", "#{@tabby_sync_width}", "#{session_id}", "#{@tabby_pinned}", "#{@tabby_icon}", "#{window_layout}", "#{@tabby_minimized}", "#{@tabby_ai_title}", "#{@tabby_color_seeded}", "#{@tabby_appearance_key}", "#{@tabby_appearance_auto}", "#{automatic-rename}"}, tmuxFieldSep))
++		strings.Join([]string{"#{window_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{window_activity_flag}", "#{window_bell_flag}", "#{window_silence_flag}", "#{window_last_flag}", "#{@tabby_color}", "#{@tabby_group}", "#{@tabby_busy}", "#{@tabby_bell}", "#{@tabby_activity}", "#{@tabby_silence}", "#{@tabby_collapsed}", "#{@tabby_input}", "#{@tabby_name_locked}", "#{@tabby_sync_width}", "#{session_id}", "#{@tabby_pinned}", "#{@tabby_icon}", "#{window_layout}", "#{@tabby_minimized}", "#{@tabby_ai_title}", "#{@tabby_color_seeded}", "#{@tabby_appearance_key}", "#{@tabby_appearance_auto}", "#{automatic-rename}", "#{@agent_attention}"}, tmuxFieldSep))
+ 	out, err := DefaultRunner.Run(args...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("tmux list-windows failed: %w", err)
+@@ -788,6 +789,7 @@ func ListWindows() ([]Window, error) {
+ 			continue
+ 		}
+ 		windows = append(windows, Window{
++			AgentAttention:   len(parts) > 28 && parts[28] == "1",
+ 			ID:               parts[0],
+ 			Index:            index,
+ 			Name:             stripANSI(parts[2]),
 diff --git a/tabby.tmux b/tabby.tmux
 index e19b394..efe6d6f 100755
 --- a/tabby.tmux

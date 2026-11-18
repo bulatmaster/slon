@@ -15,13 +15,14 @@ class NotificationsTest(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.patches = [patch.object(n, 'STATE', Path(self.temp.name)), patch.dict(os.environ, {'TMUX': '/tmp/tmux-1000/agent-terminal,1,0', 'TMUX_PANE': '%6'}), patch.object(n, 'context', return_value=['%6','@3','codex','/home/bulat/Projects/_environment','Настроить <терминал> | _environment','_environment','1']), patch.object(n.subprocess, 'check_output', return_value='42\n'), patch.object(n.time, 'sleep')]
+        self.patches = [patch.object(n, 'STATE', Path(self.temp.name)), patch.dict(os.environ, {'TMUX': '/tmp/tmux-1000/agent-terminal,1,0', 'TMUX_PANE': '%6'}), patch.object(n, 'context', return_value=['%6','@3','codex','/home/bulat/Projects/_environment','Настроить <терминал> | _environment','_environment','1']), patch.object(n.subprocess, 'check_output', return_value='42\n'), patch.object(n.time, 'sleep'), patch.object(n, 'tmux', return_value='')]
         self.mocks = [p.start() for p in self.patches]
         for p in self.patches: self.addCleanup(p.stop)
     def test_codex_completion_and_duplicate_bell(self):
         n.main(['codex',json.dumps({'type':'agent-turn-complete','turn-id':'turn-1'})])
         n.main(['bell','@3'])
         self.assertEqual(self.mocks[3].call_count,1)
+        self.mocks[5].assert_called_once_with('set-option', '-w', '-t', '@3', '@agent_attention', '1')
         cmd=self.mocks[3].call_args.args[0]
         self.assertIn('Codex: ответ готов · _environment',cmd)
         self.assertEqual(cmd[-1],'Настроить &lt;терминал&gt;')

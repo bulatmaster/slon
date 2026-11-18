@@ -96,6 +96,7 @@ def main(argv):
             return
         if kind != 'bell' and previous.get('kind') == kind and previous.get('event_id') == event_id and age < 2:
             return
+        tmux('set-option', '-w', '-t', window, '@agent_attention', '1')
         command = ['notify-send', '--app-name=Агенты', '--icon=Alacritty', '--category=im.received', '--expire-time=10000', '--print-id']
         if age < 4 and previous.get('id'):
             command += ['--replace-id', str(previous['id'])]

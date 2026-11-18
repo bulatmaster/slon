@@ -12,14 +12,15 @@ background = "#232629"
 foreground = "#eff0f1"
 [terminal.shell]
 program = "/home/bulat/Projects/_environment/agent-terminal/session"
+# Linux physical keys: T/Е=20, W/Ц=17, C/С=46, V/М=47, P/З=25.
 [keyboard]
 bindings = [
 { key = "Tab", mods = "Control", chars = "\u001b[90~" },
 { key = "Tab", mods = "Control|Shift", chars = "\u001b[91~" },
-{ key = "T", mods = "Control|Shift", chars = "\u001b[92~" },
-{ key = "W", mods = "Control|Shift", chars = "\u001b[93~" },
-{ key = "C", mods = "Control|Shift", action = "Copy" },
-{ key = "V", mods = "Control|Shift", action = "Paste" },
+{ key = 20, mods = "Control|Shift", chars = "\u001b[92~" },
+{ key = 17, mods = "Control|Shift", chars = "\u001b[93~" },
+{ key = 46, mods = "Control|Shift", action = "Copy" },
+{ key = 47, mods = "Control|Shift", action = "Paste" },
 # Physical P/З key (Linux evdev): independent of keyboard layout.
 { key = 25, mods = "Control|Shift", chars = "\u001b[95~" },
 { key = "F2", chars = "\u001b[94~" },
