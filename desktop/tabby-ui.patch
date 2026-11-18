@@ -1096,7 +1096,7 @@ index 0c9f8d7..4c26c24 100644
  
  	// Handle signals for graceful shutdown
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-index 34c0652..4104d15 100644
+index 34c0652..0df7993 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 @@ -11,6 +11,7 @@ import (
@@ -1115,15 +1115,38 @@ index 34c0652..4104d15 100644
  	"github.com/brendandebeasi/tabby/pkg/textwidth"
  	"github.com/brendandebeasi/tabby/pkg/tmux"
  )
-@@ -41,6 +43,7 @@ var debugLog *log.Logger
+@@ -41,12 +43,16 @@ var debugLog *log.Logger
  // It connects to the daemon as "popup:{sessionID}", receives render frames,
  // and exits on Esc (which closes the tmux display-popup).
  type popupModel struct {
-+	hover     sidebarhover.State
- 	conn      net.Conn
- 	target    daemon.RenderTarget
- 	clientID  string // derived from target.Key(); kept for log continuity
-@@ -85,6 +88,15 @@ func connectCmd() tea.Cmd {
+-	conn      net.Conn
+-	target    daemon.RenderTarget
+-	clientID  string // derived from target.Key(); kept for log continuity
+-	width     int
+-	height    int
+-	connected bool
++	menu          *daemon.MenuPayload
++	menuRow       int
++	menuHighlight int
++	hover         sidebarhover.State
++	conn          net.Conn
++	target        daemon.RenderTarget
++	clientID      string // derived from target.Key(); kept for log continuity
++	width         int
++	height        int
++	connected     bool
+ 
+ 	content        string
+ 	pinnedContent  string
+@@ -67,6 +73,7 @@ type connectedMsg struct {
+ type disconnectedMsg struct{}
+ type renderMsg struct{ payload *daemon.RenderPayload }
+ type tickMsg time.Time
++type menuMsg struct{ payload *daemon.MenuPayload }
+ 
+ func (m popupModel) Init() tea.Cmd {
+ 	return connectCmd()
+@@ -85,7 +92,28 @@ func connectCmd() tea.Cmd {
  }
  
  func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
@@ -1137,38 +1160,93 @@ index 34c0652..4104d15 100644
 +	}
 +
  	switch msg := msg.(type) {
++	case menuMsg:
++		m.menu = msg.payload
++		m.menuHighlight = 0
++		m.menuRow = msg.payload.Y
++		if m.menuRow+len(m.menu.Items)+2 > m.height {
++			m.menuRow = m.height - len(m.menu.Items) - 2
++		}
++		if m.menuRow < 0 {
++			m.menuRow = 0
++		}
++		return m, nil
++
  	case connectedMsg:
  		m.conn = msg.conn
-@@ -115,11 +127,11 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
- 		m.viewportOffset = msg.payload.ViewportOffset
- 		m.sequenceNum = msg.payload.SequenceNum
- 		m.sidebarBg = msg.payload.SidebarBg
--		return m, nil
-+		return m, tea.ClearScreen
+ 		m.target = msg.target
+@@ -118,8 +146,32 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		return m, nil
  
  	case tea.KeyMsg:
++		if m.menu != nil {
++			switch msg.String() {
++			case "esc":
++				m.chooseMenu(-1)
++			case "up":
++				if m.menuHighlight > 0 {
++					m.menuHighlight--
++				}
++			case "down":
++				if m.menuHighlight+1 < len(m.menu.Items) {
++					m.menuHighlight++
++				}
++			case "enter":
++				m.chooseMenu(m.menuHighlight)
++			default:
++				for i, item := range m.menu.Items {
++					if msg.String() == item.Key {
++						m.chooseMenu(i)
++						break
++					}
++				}
++			}
++			return m, nil
++		}
  		switch msg.String() {
 -		case "esc", "q", "ctrl+c":
 +		case "esc", "q", "ctrl+c", "f12":
  			if m.connected {
  				m.sendUnsubscribe()
  			}
-@@ -136,6 +148,14 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -136,6 +188,27 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		return m, nil
  
  	case tea.MouseMsg:
++		if m.menu != nil {
++			index := msg.Y - m.menuRow - 1
++			if msg.Action == tea.MouseActionMotion && index >= 0 && index < len(m.menu.Items) {
++				m.menuHighlight = index
++			}
++			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
++				if index < 0 || index >= len(m.menu.Items) {
++					index = -1
++				}
++				m.chooseMenu(index)
++			}
++			return m, nil
++		}
 +		if msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonNone {
 +			if m.hover.Valid && m.hover.Y == msg.Y {
 +				return m, nil
 +			}
 +			m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
-+			return m, tea.ClearScreen
++			return m, nil
 +		}
 +		m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
  		if m.connected && msg.Action == tea.MouseActionPress {
  			// Tap anywhere on the big bottom close button dismisses the popup.
  			if msg.Y >= m.height-closeButtonHeight {
-@@ -243,8 +263,8 @@ func (m popupModel) View() string {
+@@ -171,7 +244,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 			// dismiss the full-screen sidebar and reveal that window, mirroring
+ 			// the tap-to-close UX. Other actions (toggle panes, open menu)
+ 			// mutate the list in place, so keep the popup open for those.
+-			if action == "select_window" {
++			if action == "select_window" && msg.Button == tea.MouseButtonLeft {
+ 				m.sendUnsubscribe()
+ 				return m, tea.Quit
+ 			}
+@@ -243,8 +316,8 @@ func (m popupModel) View() string {
  	if !m.connected || m.content == "" {
  		// Even before the first render, paint the whole surface in the sidebar bg
  		// so no dark tmux-default flashes through.
@@ -1179,7 +1257,7 @@ index 34c0652..4104d15 100644
  			rows := make([]string, m.height)
  			for i := range rows {
  				rows[i] = blank
-@@ -262,15 +282,15 @@ func (m popupModel) View() string {
+@@ -262,15 +335,15 @@ func (m popupModel) View() string {
  	// is the torn/duplicated bottom-of-popup corruption on the phone.
  	bgPad := func(s string) string {
  		lw := textwidth.Display(textwidth.StripANSI(s))
@@ -1200,7 +1278,7 @@ index 34c0652..4104d15 100644
  
  	// Reserve the last closeButtonHeight rows for a big tap-to-close button
  	// (mobile-friendly: Esc is awkward on a phone). Content keeps the rows above
-@@ -295,8 +315,8 @@ func (m popupModel) View() string {
+@@ -295,8 +368,8 @@ func (m popupModel) View() string {
  	visible := lines[start:end]
  
  	out := make([]string, 0, m.height)
@@ -1211,7 +1289,42 @@ index 34c0652..4104d15 100644
  	}
  	// Fill any remaining content rows so the surface is fully painted.
  	for len(out) < visibleLines {
-@@ -337,11 +357,11 @@ func (m popupModel) closeButtonRows() string {
+@@ -310,6 +383,34 @@ func (m popupModel) View() string {
+ 		}
+ 	}
+ 	result += "\n" + m.closeButtonRows()
++	if m.menu != nil {
++		rows := strings.Split(result, "\n")
++		width := max0(m.width - 1)
++		style := lipgloss.NewStyle().Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#383838"))
++		paint := func(text string, selected bool) string {
++			text = textwidth.Clamp(text, width)
++			text += strings.Repeat(" ", max0(width-textwidth.Display(textwidth.StripANSI(text))))
++			st := style
++			if selected {
++				st = st.Background(lipgloss.Color("#666666"))
++			}
++			return st.Render(text)
++		}
++		for i := -1; i <= len(m.menu.Items); i++ {
++			row := m.menuRow + i + 1
++			if row < 0 || row >= len(rows) {
++				continue
++			}
++			text := ""
++			if i == -1 {
++				text = " " + m.menu.Title
++			} else if i < len(m.menu.Items) {
++				text = " " + m.menu.Items[i].Label
++			}
++			rows[row] = paint(text, i == m.menuHighlight)
++		}
++		result = strings.Join(rows, "\n")
++	}
+ 	return result
+ }
+ 
+@@ -337,11 +438,11 @@ func (m popupModel) closeButtonRows() string {
  	st := lipgloss.NewStyle().Bold(true).
  		Foreground(lipgloss.Color(whiteFg)).
  		Background(lipgloss.Color(grayBg))
@@ -1225,7 +1338,19 @@ index 34c0652..4104d15 100644
  	if pad < 0 {
  		pad = 0
  	}
-@@ -487,7 +507,7 @@ func Run(args []string) int {
+@@ -375,6 +476,11 @@ func (m *popupModel) receiveLoop() {
+ 			if renderer.DecodePayload(msg, &p) && globalProgram != nil {
+ 				globalProgram.Send(renderMsg{payload: &p})
+ 			}
++		case daemon.MsgMenu:
++			var p daemon.MenuPayload
++			if renderer.DecodePayload(msg, &p) && globalProgram != nil {
++				globalProgram.Send(menuMsg{payload: &p})
++			}
+ 		case daemon.MsgPong:
+ 			// keep-alive
+ 		}
+@@ -487,7 +593,7 @@ func Run(args []string) int {
  		sendMu: &sync.Mutex{},
  	}
  
@@ -1234,7 +1359,7 @@ index 34c0652..4104d15 100644
  	globalProgram = p
  
  	sigCh := make(chan os.Signal, 1)
-@@ -511,3 +531,31 @@ func Run(args []string) int {
+@@ -511,3 +617,36 @@ func Run(args []string) int {
  	resetTerminal()
  	return 0
  }
@@ -1266,11 +1391,24 @@ index 34c0652..4104d15 100644
 +	}
 +	return ""
 +}
++
++func (m *popupModel) chooseMenu(index int) {
++	m.sendInput(&daemon.InputPayload{Type: "menu_select", MouseX: index})
++	m.menu = nil
++}
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
-index 15de767..65e0356 100644
+index 15de767..7f2eaaa 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
-@@ -141,3 +141,22 @@ func TestViewClampsPinnedContent(t *testing.T) {
+@@ -1,6 +1,7 @@
+ package sidebarpopup
+ 
+ import (
++	tea "github.com/charmbracelet/bubbletea"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -141,3 +142,47 @@ func TestViewClampsPinnedContent(t *testing.T) {
  		}
  	}
  }
@@ -1291,6 +1429,31 @@ index 15de767..65e0356 100644
 +		if textwidth.Display(textwidth.StripANSI(line)) >= m.width {
 +			t.Fatal("popup touches autowrap column")
 +		}
++	}
++}
++
++func TestPopupHoverDoesNotClearScreen(t *testing.T) {
++	m := popupModel{width: 42, height: 20, connected: true}
++	_, cmd := m.Update(tea.MouseMsg{X: 4, Y: 3, Action: tea.MouseActionMotion, Button: tea.MouseButtonNone})
++	if cmd != nil {
++		t.Fatal("hover must not clear the screen")
++	}
++}
++func TestPopupContextMenu(t *testing.T) {
++	m := popupModel{width: 42, height: 20, connected: true, content: "group\ntab", regions: []daemon.ClickableRegion{{StartLine: 1, EndLine: 1, Action: "select_window", Target: "@1"}}}
++	_, cmd := m.Update(tea.MouseMsg{X: 4, Y: 1, Action: tea.MouseActionPress, Button: tea.MouseButtonRight})
++	if cmd != nil {
++		t.Fatal("right-click must not close popup")
++	}
++	updated, _ := m.Update(menuMsg{payload: &daemon.MenuPayload{Title: "Task title", Y: 1, Items: []daemon.MenuItemPayload{{Label: "Выгрузить из памяти"}, {Label: "↑"}, {Label: "↓"}}}})
++	m = updated.(popupModel)
++	if !strings.Contains(m.View(), "Task title") || !strings.Contains(m.View(), "Выгрузить из памяти") {
++		t.Fatal("menu missing")
++	}
++	updated, _ = m.Update(tea.KeyMsg{Type: tea.KeyEsc})
++	m = updated.(popupModel)
++	if m.menu != nil {
++		t.Fatal("escape did not close menu")
 +	}
 +}
 diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go

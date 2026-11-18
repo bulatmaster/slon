@@ -19,7 +19,31 @@ def tmux(*args):
     return subprocess.check_output(['tmux', *args], text=True, timeout=5).strip()
 
 
+def dim_window(window):
+    sleeping = tmux('show-option', '-wqv', '-t', window, '@agent_sleeping') == '1'
+    for line in tmux('list-panes', '-t', window, '-F', '#{pane_id}|#{pane_start_command}').splitlines():
+        pane, command = line.split('|', 1)
+        if 'render sidebar' in command or 'render window-header' in command or 'render pane-header' in command:
+            continue
+        saved = tmux('show-option', '-pqv', '-t', pane, '@agent_original_style')
+        if sleeping:
+            if not saved:
+                original = tmux('show-option', '-pqv', '-t', pane, 'window-style')
+                saved = json.dumps(original)
+                tmux('set-option', '-p', '-t', pane, '@agent_original_style', saved)
+            original = json.loads(saved)
+            tmux('select-pane', '-t', pane, '-P', (original + ',dim').lstrip(','))
+        elif saved:
+            original = json.loads(saved)
+            if original:
+                tmux('set-option', '-p', '-t', pane, 'window-style', original)
+            else:
+                tmux('set-option', '-pu', '-t', pane, 'window-style')
+            tmux('set-option', '-pu', '-t', pane, '@agent_original_style')
+
+
 def refresh(window):
+    dim_window(window)
     script = Path.home() / '.local/share/agent-terminal/tabby/scripts/signal-daemon.sh'
     if script.exists():
         session = tmux('display-message', '-t', window, '-p', '#{session_id}')
@@ -84,6 +108,7 @@ def operate(window, wake=False):
             return
         if group.exists() and frozen(group):
             tmux('set-option', '-w', '-t', window, '@agent_sleeping', '1')
+            refresh(window)
             return
         if not Path(HELPER).exists():
             raise RuntimeError('Не установлен помощник выгрузки памяти')
