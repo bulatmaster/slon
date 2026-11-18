@@ -190,7 +190,7 @@ index 0000000..32e7ab2
 +}
 diff --git a/cmd/tabby/internal/daemon/auto_projects.go b/cmd/tabby/internal/daemon/auto_projects.go
 new file mode 100644
-index 0000000..1069a38
+index 0000000..f8758aa
 --- /dev/null
 +++ b/cmd/tabby/internal/daemon/auto_projects.go
 @@ -0,0 +1,63 @@
@@ -250,7 +250,7 @@ index 0000000..1069a38
 +		if names[name] {
 +			name, _ = filepath.Rel(root, dir)
 +		}
-+		updated.Groups = append(updated.Groups, config.Group{Name: name, WorkingDir: dir, Theme: config.Theme{Bg: "#383838", Fg: "#dedede", ActiveIndicatorBg: "#a9c7b0"}})
++		updated.Groups = append(updated.Groups, config.Group{Name: name, WorkingDir: dir, Theme: config.Theme{Bg: "#383838", Fg: "#dedede", ActiveIndicatorBg: "#8fbd89"}})
 +	}
 +	if err := config.SaveConfig(path, updated); err != nil {
 +		return nil
@@ -258,7 +258,7 @@ index 0000000..1069a38
 +	return updated
 +}
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..f97a5bb 100644
+index 6217de3..cb18a0f 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -436,7 +436,7 @@ index 6217de3..f97a5bb 100644
  		theme := group.Theme
 +		// Local UI: all groups, including newly created ones, are monochrome.
 +		theme.Bg, theme.Fg = "#383838", "#dedede"
-+		theme.ActiveIndicatorBg = "#a9c7b0"
++		theme.ActiveIndicatorBg = "#8fbd89"
  
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
@@ -550,12 +550,12 @@ index 6217de3..f97a5bb 100644
 +			// Local UI: color belongs to group headers, selection is monochrome.
 +			bgColor, fgColor = "#232629", "#c8c8c8"
 +			if isActive {
-+				bgColor, fgColor = "#a9c7b0", "#171717"
++				bgColor, fgColor = "#8fbd89", "#171717"
 +			}
 +			// Local UI: color belongs to group headers, selection is monochrome.
 +			bgColor, fgColor = "#232629", "#c8c8c8"
 +			if isActive {
-+				bgColor, fgColor = "#a9c7b0", "#171717"
++				bgColor, fgColor = "#8fbd89", "#171717"
 +			}
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
