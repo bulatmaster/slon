@@ -20,6 +20,7 @@ bindings = [
 { key = "W", mods = "Control|Shift", chars = "\u001b[93~" },
 { key = "C", mods = "Control|Shift", action = "Copy" },
 { key = "V", mods = "Control|Shift", action = "Paste" },
-{ key = "P", mods = "Control|Shift", chars = "\u001b[95~" },
+# Physical P/З key (Linux evdev): independent of keyboard layout.
+{ key = 25, mods = "Control|Shift", chars = "\u001b[95~" },
 { key = "F2", chars = "\u001b[94~" },
 ]

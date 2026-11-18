@@ -47,7 +47,7 @@ def pick(screen, rows):
     screen.keypad(True)
     query, selected = '', 0
     while True:
-        filtered = matching(rows, query)
+        filtered = matching(rows, query) if query.strip() else []
         selected = min(selected, max(0, len(filtered)-1))
         height, width = screen.getmaxyx()
         screen.erase()
@@ -55,16 +55,22 @@ def pick(screen, rows):
             if 0 <= y < height:
                 try: screen.addnstr(y, 1, text, max(0, width-3), attr)
                 except curses.error: pass
-        line(0, 'Поиск вкладки: ' + query, curses.A_BOLD)
-        line(1, 'Введите часть названия или проекта · ↑↓ выбор · Enter открыть · Esc отмена', curses.A_DIM)
-        visible = max(1, height-4)
+        line(0, 'Поиск вкладки', curses.A_BOLD)
+        # Wide, padded input field; results appear only after typing.
+        field_width = max(1, width-5)
+        shown = query[-max(1, field_width-3):]
+        line(2, '┌' + '─'*field_width + '┐')
+        line(3, '│ ' + shown.ljust(max(1, field_width-1)) + '│', curses.A_BOLD)
+        line(4, '└' + '─'*field_width + '┘')
+        visible = max(1, height-8)
         start = max(0, selected-visible+1)
         for i, row in enumerate(filtered[start:start+visible], start):
             text = f"{row['title']}  [{row['group']}]"
-            line(3+i-start, ('▶ ' if i==selected else '  ') + text, curses.A_REVERSE | curses.A_BOLD if i==selected else 0)
+            line(6+i-start, ('▶ ' if i==selected else '  ') + text, curses.A_REVERSE | curses.A_BOLD if i==selected else 0)
         if not filtered:
-            line(3, 'Совпадений нет')
-        try: screen.move(0, min(width-2, 1+len('Поиск вкладки: ')+len(query)))
+            line(6, 'Совпадений нет' if query.strip() else 'Введите название задачи или проекта', curses.A_DIM)
+        line(height-1, '↑↓ выбрать · Enter открыть · Esc отмена', curses.A_DIM)
+        try: screen.move(3, min(width-3, 3+len(shown)))
         except curses.error: pass
         screen.refresh()
         try: key = screen.get_wch()
@@ -90,7 +96,7 @@ def main():
         client = sys.argv[1]
         session = tmux('display-message', '-c', client, '-p', '#{session_id}')
         command = shlex.join([sys.executable, str(Path(__file__).resolve()), '--pick', client, session])
-        tmux('display-popup', '-c', client, '-E', '-w', '85%', '-h', '65%', command)
+        tmux('display-popup', '-c', client, '-E', '-w', '85%', '-h', '14', command)
 
 if __name__ == '__main__':
     main()

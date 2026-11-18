@@ -161,6 +161,78 @@ index a5653da..b58a186 100644
  		HeaderFg:     "#ffffff",
  		ActiveFg:     "#ffffff",
  		InactiveFg:   "#888888",
+diff --git a/pkg/grouping/grouper.go b/pkg/grouping/grouper.go
+index 285116b..29f4106 100644
+--- a/pkg/grouping/grouper.go
++++ b/pkg/grouping/grouper.go
+@@ -2,6 +2,7 @@ package grouping
+ 
+ import (
+ 	"fmt"
++	"path/filepath"
+ 	"sort"
+ 	"strconv"
+ 	"strings"
+@@ -137,9 +138,28 @@ func GroupWindowsWithOptions(windows []tmux.Window, groups []config.Group, inclu
+ 		}
+ 	}
+ 
+-	// Sort other groups alphabetically by name
++	// Sort by directory components: parent project, then its descendants.
++	// Component boundaries keep siblings like turborand-extra outside the subtree.
++	pathKeys := make(map[string]string, len(groups))
++	for _, group := range groups {
++		if group.WorkingDir != "" {
++			pathKeys[group.Name] = strings.ReplaceAll(filepath.Clean(group.WorkingDir), string(filepath.Separator), "\x00")
++		}
++	}
++	// Names remain the fallback for groups without a configured directory.
+ 	sort.Slice(otherGroups, func(i, j int) bool {
+-		return otherGroups[i].Name < otherGroups[j].Name
++		a, b := otherGroups[i].Name, otherGroups[j].Name
++		ka, kb := pathKeys[a], pathKeys[b]
++		if ka == "" {
++			ka = a
++		}
++		if kb == "" {
++			kb = b
++		}
++		if ka == kb {
++			return a < b
++		}
++		return ka < kb
+ 	})
+ 
+ 	// Build final list: Pinned first (if has windows), then Default, then alphabetical
+diff --git a/pkg/grouping/grouper_test.go b/pkg/grouping/grouper_test.go
+index c1fad45..887e002 100644
+--- a/pkg/grouping/grouper_test.go
++++ b/pkg/grouping/grouper_test.go
+@@ -1766,3 +1766,24 @@ func TestGroupWindowsWithOptions_PinnedAndNonPinnedMixed(t *testing.T) {
+ 		t.Errorf("Backend group should have 1 window, got %d", len(result[3].Windows))
+ 	}
+ }
++
++func TestProjectDirectoryOrder(t *testing.T) {
++	groups := []config.Group{
++		{Name: "allcarhistory", WorkingDir: "/Projects/turborand/allcarhistory"},
++		{Name: "vpn", WorkingDir: "/Projects/turborand/vpn"},
++		{Name: "unrelated", WorkingDir: "/Projects/turborand-extra"},
++		{Name: "turborand", WorkingDir: "/Projects/turborand"},
++		{Name: "_environment", WorkingDir: "/Projects/_environment"},
++	}
++	windows := []tmux.Window{}
++	for i, group := range groups {
++		windows = append(windows, tmux.Window{Index: i, Group: group.Name})
++	}
++	got := GroupWindows(windows, groups)
++	want := []string{"_environment", "turborand", "allcarhistory", "vpn", "unrelated"}
++	for i, name := range want {
++		if got[i].Name != name {
++			t.Fatalf("position %d: got %s want %s", i, got[i].Name, name)
++		}
++	}
++}
 diff --git a/tabby.tmux b/tabby.tmux
 index e19b394..efe6d6f 100755
 --- a/tabby.tmux
