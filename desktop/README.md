@@ -81,3 +81,36 @@ Ctrl+Shift+T (новое окно и наследование cwd), Ctrl+Tab и 
 Регрессия группировки: на отдельном сервере tmux проверены запущенные процессы
 в подпапке _environment, в allcarhistory и вне проектов. Каждой вкладке дважды
 назначалась неправильная группа; демон исправлял её без нового приглашения Bash.
+
+## Уведомления KDE
+
+`notify.py` пересылает события через notify-send только из сервера tmux
+`agent-terminal`. Konsole, бот и другие серверы tmux не затрагиваются.
+В уведомлении — агент, проект и название вкладки; содержимое переписки не сохраняется.
+
+- Codex: пользовательский `notify` в ~/.codex/config.toml сообщает
+  `agent-turn-complete` → «ответ готов».
+- Claude: добавлены хуки Stop и Notification (permission_prompt, elicitation_dialog,
+  elicitation_url_dialog, agent_needs_input). Существующие хуки лимитов сохранены.
+- Уже открытые CLI: терминальный BEL перехватывается `alert-bell[42]` и даёт
+  «нужно внимание». BEL не различает завершение и запрос разрешения. У Codex этот
+  сигнал по умолчанию отправляется для неактивного терминала. Для этого нужен
+  `bell-action any` — с none tmux не запускает alert-bell. Соответствующая правка
+  tabby.tmux включена в патч, чтобы плагин не выключал его при следующем запуске.
+- Точное событие завершения Codex подключается при следующем запуске CLI;
+  текущие агенты не перезапускаются. Новые настройки хуков Claude гарантированно
+  применятся при новом запуске. Перехват BEL действует сразу.
+- BEL задерживается на секунду; совпавшие прямое событие и BEL объединяются.
+  Обычные сигналы bash и служебной боковой панели игнорируются.
+
+`install-notifications.py` идемпотентно добавляет настройки, сохраняет старые
+в ~/.cache/agent-terminal/config-backups и не заменяет сторонний Codex notify.
+Состояние дедупликации: ~/.local/state/agent-terminal/notifications (время, тип,
+ID ответа и ID уведомления; без текста переписки).
+
+Проверки: `python -m unittest discover -s agent-terminal -p test_notifications.py`.
+На отдельном сервере tmux проверен реальный BEL и ID исходного окна в alert-bell;
+тестовое desktop-уведомление принято KDE через notify-send.
+Источники схем событий: Codex rust-v0.169.0 config.schema.json и hooks/legacy_notify.rs,
+https://learn.chatgpt.com/docs/config-file/config-advanced#notifications,
+https://code.claude.com/docs/en/hooks.

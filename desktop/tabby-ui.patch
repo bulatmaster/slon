@@ -140,3 +140,16 @@ index a5653da..b58a186 100644
  		HeaderFg:     "#ffffff",
  		ActiveFg:     "#ffffff",
  		InactiveFg:   "#888888",
+diff --git a/tabby.tmux b/tabby.tmux
+index e19b394..efe6d6f 100755
+--- a/tabby.tmux
++++ b/tabby.tmux
+@@ -113,7 +113,7 @@ fi
+ # Bell monitoring for notifications (activity is too noisy - triggers on any output)
+ tmux set-option -g monitor-activity off
+ tmux set-option -g monitor-bell on
+-tmux set-option -g bell-action none  # Do not forward bell to outer terminal (prevents dock icon bounce)
++tmux set-option -g bell-action any  # Local KDE bridge: alert-bell hooks require an enabled bell action.
+ 
+ # Window sizing: resize all windows/panes together when terminal resizes.
+ # NOTE: `window-size manual` segfaults homebrew tmux inside

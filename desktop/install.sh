@@ -25,3 +25,5 @@ link_config "$root/tmux.conf" "$HOME/.config/agent-terminal/tmux.conf"
 link_config "$root/tabby.yaml" "$HOME/.config/agent-terminal/tabby/config.yaml"
 cp "$root/agent-terminal.desktop" "$HOME/.local/share/applications/agent-terminal.desktop"
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
+
+python3 "$root/install-notifications.py"
