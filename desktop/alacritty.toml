@@ -1,6 +1,6 @@
 [window]
 title = "Проекты — Alacritty"
-dynamic_title = false
+dynamic_title = true
 dimensions = { columns = 150, lines = 42 }
 padding = { x = 4, y = 4 }
 [font]

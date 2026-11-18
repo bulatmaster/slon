@@ -1,5 +1,5 @@
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..680f6b3 100644
+index 6217de3..928eec4 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -27,7 +27,7 @@ index 6217de3..680f6b3 100644
 +func (c *Coordinator) composeTabBaseName(win tmux.Window) (label string) {
 +	defer func() {
 +		if win.AgentAttention {
-+			label = "🔔 " + label
++			label = lipgloss.NewStyle().Foreground(lipgloss.Color("#e5c07b")).Render("🔔") + " " + label
 +		}
 +	}()
 +
@@ -130,6 +130,76 @@ index 6217de3..680f6b3 100644
  
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
+@@ -14771,7 +14824,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				}
+ 				prefix := paintFg(collapseIcon+strings.Repeat(" ", iconPad), disclosureColor)
+ 				prefixW := uniseg.StringWidth(stripAnsi(prefix))
+-				menuBtnW := 2 // " ⋮"
++				menuBtnW := 0 // no context-menu button
+ 				restW := width - prefixW - menuBtnW
+ 				if restW < 1 {
+ 					restW = 1
+@@ -14806,7 +14859,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				// Render hamburger menu button with the gradient's DARK tail colour so
+ 				// the row's right edge continues the shadow instead of popping back to
+ 				// the base colour.
+-				menuBtn := paintFg(" ⋮", inactiveFg)
++				menuBtn := paintFg("", inactiveFg)
+ 				if bg != "" {
+ 					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
+ 				}
+@@ -14815,7 +14868,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				// No windows - show header with group tree branch but no collapse icon
+ 				prefix := " "
+ 				prefixW := uniseg.StringWidth(prefix)
+-				menuBtnW := 2 // " ⋮"
++				menuBtnW := 0 // no context-menu button
+ 				restW := width - prefixW - menuBtnW
+ 				if restW < 1 {
+ 					restW = 1
+@@ -14845,7 +14898,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				// Render hamburger menu button with the gradient's DARK tail colour so
+ 				// the row's right edge continues the shadow instead of popping back to
+ 				// the base colour.
+-				menuBtn := paintFg(" ⋮", inactiveFg)
++				menuBtn := paintFg("", inactiveFg)
+ 				if bg != "" {
+ 					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
+ 				}
+@@ -14870,14 +14923,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				StartLine: groupStartLine,
+ 				EndLine:   currentLine - 1,
+ 				StartCol:  iconWidth,
+-				EndCol:    width - 2,
++				EndCol:    width,
+ 				Action:    "group_header",
+ 				Target:    group.Name,
+ 			})
+ 			regions = append(regions, daemon.ClickableRegion{
+ 				StartLine: groupStartLine,
+ 				EndLine:   currentLine - 1,
+-				StartCol:  width - 2,
++				StartCol:  width,
+ 				EndCol:    0,
+ 				Action:    "group_menu",
+ 				Target:    group.Name,
+@@ -14887,14 +14940,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				StartLine: groupStartLine,
+ 				EndLine:   currentLine - 1,
+ 				StartCol:  0,
+-				EndCol:    width - 2,
++				EndCol:    width,
+ 				Action:    "group_header",
+ 				Target:    group.Name,
+ 			})
+ 			regions = append(regions, daemon.ClickableRegion{
+ 				StartLine: groupStartLine,
+ 				EndLine:   currentLine - 1,
+-				StartCol:  width - 2,
++				StartCol:  width,
+ 				EndCol:    0,
+ 				Action:    "group_menu",
+ 				Target:    group.Name,
 @@ -14956,6 +15009,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
@@ -147,7 +217,206 @@ index 6217de3..680f6b3 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -23566,6 +23629,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -15085,7 +15148,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 			// Calculate widths
+ 			// All windows: indicator(1) + branch first char(1) + [collapse icon or branch second char](1) = 3
+ 			prefixWidth := 3
+-			menuBtnW := 2 // " ⋮"
++			menuBtnW := 0 // no context-menu button
+ 			windowContentWidth := width - prefixWidth - menuBtnW
+ 
+ 			// Word-wrap the inline label across up to MaxLines rows. line 1 = the
+@@ -15179,7 +15242,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 				}
+ 
+ 				// Render hamburger menu button with matching background
+-				menuBtn := paintFg(" ⋮", inactiveFg)
++				menuBtn := paintFg("", inactiveFg)
+ 				if bgColor != "" {
+ 					menuBtn = c.applyBackgroundFill(menuBtn, rowEndBg, menuBtnW)
+ 				}
+@@ -15218,14 +15281,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 					StartLine: windowStartLine,
+ 					EndLine:   currentLine - 1,
+ 					StartCol:  collapseColEnd,
+-					EndCol:    width - 2,
++					EndCol:    width,
+ 					Action:    "select_window",
+ 					Target:    win.ID,
+ 				})
+ 				regions = append(regions, daemon.ClickableRegion{
+ 					StartLine: windowStartLine,
+ 					EndLine:   currentLine - 1,
+-					StartCol:  width - 2,
++					StartCol:  width,
+ 					EndCol:    0,
+ 					Action:    "window_menu",
+ 					Target:    win.ID,
+@@ -15235,14 +15298,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 					StartLine: windowStartLine,
+ 					EndLine:   currentLine - 1,
+ 					StartCol:  0,
+-					EndCol:    width - 2,
++					EndCol:    width,
+ 					Action:    "select_window",
+ 					Target:    win.ID,
+ 				})
+ 				regions = append(regions, daemon.ClickableRegion{
+ 					StartLine: windowStartLine,
+ 					EndLine:   currentLine - 1,
+-					StartCol:  width - 2,
++					StartCol:  width,
+ 					EndCol:    0,
+ 					Action:    "window_menu",
+ 					Target:    win.ID,
+@@ -15426,7 +15489,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 					}
+ 
+ 					var paneBtns string
+-					menuBtn := paintFg(" ⋮", inactiveFg)
++					menuBtn := paintFg("", inactiveFg)
+ 					paneBtns = menuBtn
+ 					if paneLineBg != "" {
+ 						paneBtns = c.applyBackgroundFill(paneBtns, paneRowEndBg, paneMenuW)
+@@ -15438,14 +15501,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 						StartLine: paneStartLine,
+ 						EndLine:   currentLine - 1,
+ 						StartCol:  0,
+-						EndCol:    width - 2,
++						EndCol:    width,
+ 						Action:    "select_pane",
+ 						Target:    pane.ID,
+ 					})
+ 					regions = append(regions, daemon.ClickableRegion{
+ 						StartLine: paneStartLine,
+ 						EndLine:   currentLine - 1,
+-						StartCol:  width - 2,
++						StartCol:  width,
+ 						EndCol:    0,
+ 						Action:    "pane_menu",
+ 						Target:    pane.ID,
+@@ -16161,18 +16224,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
+ 		})
+ 	}
+ 
+-	// On phone, the window-header button bar already provides prev/next navigation
+-	// (with matching up/down arrows), so the sidebar's dedicated nav buttons would
+-	// be redundant.
+-	if c.ActiveClientProfile() != "phone" {
+-		entries = append(entries, widgetEntry{
+-			name:     "nav_buttons",
+-			zone:     "bottom",
+-			priority: 9998,
+-			content:  c.renderNavButtons(width),
+-		})
+-	}
+-
+ 	// Action buttons (new tab, new group, close, touch mode toggle)
+ 	actionZone := c.config.Sidebar.ActionZone
+ 	if actionZone == "" {
+@@ -16359,18 +16410,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
+ 	// Render top zone
+ 	topContent, topRegions := c.renderWidgetZone(topEntries, width)
+ 
+-	// Add resize buttons to bottom (always last). Hidden on phone where the
+-	// sidebar has no room to shrink/grow and the < / > glyphs would look like
+-	// navigation arrows that duplicate the window-header button bar.
+-	if c.ActiveClientProfile() != "phone" {
+-		bottomEntries = append(bottomEntries, widgetEntry{
+-			name:     "resize_buttons",
+-			zone:     "bottom",
+-			priority: 9999,
+-			content:  c.renderSidebarResizeButtons(width),
+-		})
+-	}
+-
+ 	// Render bottom zone
+ 	bottomContent, bottomRegions := c.renderWidgetZone(bottomEntries, width)
+ 
+@@ -19250,6 +19289,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
+ 	}
+ 
+ 	switch input.ResolvedAction {
++	case "reorder_group":
++		ids := strings.Split(input.ResolvedTarget, "\x1f")
++		if len(ids) != 2 {
++			return false
++		}
++		path := config.DefaultConfigPath()
++		cfg, err := config.LoadConfig(path)
++		if err != nil || !grouping.ReorderSiblingGroups(cfg.Groups, ids[0], ids[1]) {
++			return false
++		}
++		if err := config.SaveConfig(path, cfg); err != nil {
++			return false
++		}
++		c.stateMu.Lock()
++		c.config = cfg
++		c.stateMu.Unlock()
++		return true
++	case "reorder_window":
++		ids := strings.Split(input.ResolvedTarget, "\x1f")
++		if len(ids) != 2 || ids[0] == ids[1] {
++			return false
++		}
++		source, target := findWindowByTarget(c.windows, ids[0]), findWindowByTarget(c.windows, ids[1])
++		if source == nil || target == nil || source.Group != target.Group || source.Pinned != target.Pinned {
++			return false
++		}
++		var siblings []tmux.Window
++		for _, w := range c.windows {
++			if w.Group == source.Group && w.Pinned == source.Pinned {
++				siblings = append(siblings, w)
++			}
++		}
++		sort.Slice(siblings, func(i, j int) bool { return siblings[i].Index < siblings[j].Index })
++		from, to := -1, -1
++		for i, w := range siblings {
++			if w.ID == source.ID {
++				from = i
++			}
++			if w.ID == target.ID {
++				to = i
++			}
++		}
++		if from < 0 || to < 0 {
++			return false
++		}
++		step := 1
++		if from > to {
++			step = -1
++		}
++		c.MarkUserWindowAction()
++		active := c.ActiveWindowID()
++		var args []string
++		for i := from + step; ; i += step {
++			if len(args) > 0 {
++				args = append(args, ";")
++			}
++			args = append(args, "swap-window", "-d", "-s", source.ID, "-t", siblings[i].ID)
++			if i == to {
++				break
++			}
++		}
++		if active != "" {
++			args = append(args, ";", "select-window", "-t", active)
++		}
++		_ = tmuxRun(args...)
++
++		return true
+ 	case "select_window":
+ 		// While the dashboard is active the sidebar lists the remembered origin
+ 		// windows (which no longer exist). Clicking one restores everything,
+@@ -23395,7 +23501,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
+ 	// Reserve the same 2-col menu-button area the tab (line 1) reserves, and
+ 	// gradient over the SAME width, so the wrapped row's gradient lines up
+ 	// column-for-column with line 1 instead of stretching 2 cols wider.
+-	const menuBtnW = 2 // " ⋮"
++	const menuBtnW = 0 // no context-menu button
+ 	avail := width - leadingW - menuBtnW
+ 	if avail < 1 {
+ 		avail = 1
+@@ -23566,6 +23672,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
@@ -158,9 +427,18 @@ index 6217de3..680f6b3 100644
  		len(fromHex) != 7 || fromHex[0] != '#' || len(toHex) != 7 || toHex[0] != '#' {
  		return c.applyBackgroundFill(content, fromHex, width)
 diff --git a/cmd/tabby/internal/daemon/dashboard.go b/cmd/tabby/internal/daemon/dashboard.go
-index e898950..ad1eed9 100644
+index e898950..18e640d 100644
 --- a/cmd/tabby/internal/daemon/dashboard.go
 +++ b/cmd/tabby/internal/daemon/dashboard.go
+@@ -940,7 +940,7 @@ func (c *Coordinator) applyNativeBorders(winID, groupName string) {
+ 	// draws a plain separator line between the content pane and the button bar,
+ 	// so "off" saved one content row and lost the window/pane label on the one
+ 	// client with the least other chrome to identify a tab by.
+-	borderStatus := "top"
++	borderStatus := "off"
+ 	activeFg := c.config.PaneHeader.ActiveFg
+ 	if activeFg == "" {
+ 		activeFg = "#ffffff"
 @@ -998,7 +998,8 @@ func (c *Coordinator) applyNativeBorders(winID, groupName string) {
  			activeBg = "#3498db"
  		}
@@ -171,6 +449,114 @@ index e898950..ad1eed9 100644
  
  	// Make the border TEXT contrast-aware against its own border bg, so the pane
  	// titlebar reads the same as the sidebar tab (dark text on a light tab colour,
+diff --git a/cmd/tabby/internal/sidebar/sidebar.go b/cmd/tabby/internal/sidebar/sidebar.go
+index 0c9f8d7..989bc1a 100644
+--- a/cmd/tabby/internal/sidebar/sidebar.go
++++ b/cmd/tabby/internal/sidebar/sidebar.go
+@@ -159,6 +159,8 @@ type rendererModel struct {
+ 	mouseDownPos    struct{ X, Y int }
+ 	mouseDownValid  bool
+ 	longPressActive bool
++	dragAction      string
++	dragTarget      string
+ 	skipNextRelease bool // Set when menu closes to prevent false drag detection
+ 
+ 	// clientProfile is the daemon's classification of the focused tmux client,
+@@ -709,6 +711,7 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+ 
+ 		if msg.Button == tea.MouseButtonLeft {
+ 			m.mouseDownValid = true
++			m.dragAction, m.dragTarget = m.reorderTargetAt(msg.X, msg.Y)
+ 			m.mouseDownTime = time.Now()
+ 			m.mouseDownPos = struct{ X, Y int }{msg.X, msg.Y}
+ 			m.longPressActive = m.clientProfile == "phone"
+@@ -776,12 +779,13 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+ 
+ 		dx := abs(msg.X - m.mouseDownPos.X)
+ 		dy := abs(msg.Y - m.mouseDownPos.Y)
+-		isDrag := elapsed > 0 && (dx > 5 || dy > 2)
++		isDrag := elapsed > 0 && (dx > 5 || dy > 0)
+ 
+ 		if isDrag {
+-			if *debugMode {
+-				debugLog.Printf("  Drag detected: from (%d,%d) to (%d,%d), dx=%d dy=%d",
+-					m.mouseDownPos.X, m.mouseDownPos.Y, msg.X, msg.Y, dx, dy)
++			action, target := m.reorderTargetAt(msg.X, msg.Y)
++			if action != "" && action == m.dragAction && target != m.dragTarget {
++				m.sendInput(&daemon.InputPayload{Type: "action", ResolvedAction: action,
++					ResolvedTarget: m.dragTarget + "\x1f" + target, PaneID: os.Getenv("TMUX_PANE")})
+ 			}
+ 			return *m, nil
+ 		}
+@@ -792,8 +796,31 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+ 	return *m, nil
+ }
+ 
++// Resolve only draggable label regions; stable IDs survive refreshes during drag.
++func (m *rendererModel) reorderTargetAt(x, y int) (string, string) {
++	for _, region := range m.regions {
++		end := region.EndCol
++		if end == 0 {
++			end = m.width
++		}
++		if y+m.scrollY < region.StartLine || y+m.scrollY > region.EndLine || x < region.StartCol || x >= end {
++			continue
++		}
++		switch region.Action {
++		case "select_window":
++			return "reorder_window", region.Target
++		case "group_header", "toggle_group":
++			return "reorder_group", region.Target
++		}
++	}
++	return "", ""
++}
++
+ // processMouseClick handles the actual click processing after determining button type
+ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSimulated bool) (rendererModel, tea.Cmd) {
++	if button != tea.MouseButtonLeft {
++		return *m, nil
++	}
+ 	// Double-click on rightmost columns toggles sidebar collapse/expand
+ 	if button == tea.MouseButtonLeft && !isSimulated {
+ 		now := time.Now()
+@@ -876,6 +903,10 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+ 		}
+ 	}
+ 
++	if strings.HasSuffix(resolvedAction, "_menu") || resolvedAction == "sidebar_settings" || resolvedAction == "sidebar_header_area" {
++		return *m, nil
++	}
++
+ 	// Get our actual pane ID (not client/window ID) for resize and context menus
+ 	paneID := os.Getenv("TMUX_PANE")
+ 	if paneID == "" {
+@@ -883,25 +914,6 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+ 		paneID = strings.TrimSpace(string(out))
+ 	}
+ 
+-	// Mobile menu zone: rightmost 3 columns auto-trigger right-click for context menu
+-	// This provides a reliable way to open menus on mobile without long-press/double-tap
+-	menuZoneStart := m.width - 3
+-	if menuZoneStart < 0 {
+-		menuZoneStart = 0
+-	}
+-	if button == tea.MouseButtonLeft && x >= menuZoneStart && resolvedAction != "" {
+-		// Only convert to right-click for window/pane/group actions (not buttons)
+-		if resolvedAction == "select_window" || resolvedAction == "select_pane" || resolvedAction == "toggle_panes" || resolvedAction == "toggle_group" {
+-			if *debugMode {
+-				debugLog.Printf("  Menu zone click (x=%d >= %d) -> converting to right-click", x, menuZoneStart)
+-			}
+-			if inputLog != nil && isInputLogEnabled() {
+-				inputLog.Printf("MENU_ZONE x=%d width=%d -> right-click", x, m.width)
+-			}
+-			button = tea.MouseButtonRight
+-		}
+-	}
+-
+ 	buttonStr := ""
+ 	switch button {
+ 	case tea.MouseButtonLeft:
 diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go
 index a5653da..b58a186 100644
 --- a/pkg/colors/themes.go
@@ -192,8 +578,20 @@ index a5653da..b58a186 100644
  		HeaderFg:     "#ffffff",
  		ActiveFg:     "#ffffff",
  		InactiveFg:   "#888888",
+diff --git a/pkg/config/config.go b/pkg/config/config.go
+index 43ac412..9b2ae21 100644
+--- a/pkg/config/config.go
++++ b/pkg/config/config.go
+@@ -586,6 +586,7 @@ type Overflow struct {
+ }
+ 
+ type Group struct {
++	Order      int    `yaml:"order,omitempty"` // Manual sibling order, ancestors remain contiguous.
+ 	Name       string `yaml:"name"`
+ 	Pattern    string `yaml:"pattern"`
+ 	Theme      Theme  `yaml:"theme"`
 diff --git a/pkg/grouping/grouper.go b/pkg/grouping/grouper.go
-index 285116b..29f4106 100644
+index 285116b..e120a17 100644
 --- a/pkg/grouping/grouper.go
 +++ b/pkg/grouping/grouper.go
 @@ -2,6 +2,7 @@ package grouping
@@ -204,7 +602,7 @@ index 285116b..29f4106 100644
  	"sort"
  	"strconv"
  	"strings"
-@@ -137,9 +138,28 @@ func GroupWindowsWithOptions(windows []tmux.Window, groups []config.Group, inclu
+@@ -137,9 +138,41 @@ func GroupWindowsWithOptions(windows []tmux.Window, groups []config.Group, inclu
  		}
  	}
  
@@ -212,10 +610,23 @@ index 285116b..29f4106 100644
 +	// Sort by directory components: parent project, then its descendants.
 +	// Component boundaries keep siblings like turborand-extra outside the subtree.
 +	pathKeys := make(map[string]string, len(groups))
-+	for _, group := range groups {
-+		if group.WorkingDir != "" {
-+			pathKeys[group.Name] = strings.ReplaceAll(filepath.Clean(group.WorkingDir), string(filepath.Separator), "\x00")
++	orders := make(map[string]int, len(groups))
++	for _, g := range groups {
++		if g.WorkingDir != "" {
++			orders[filepath.Clean(g.WorkingDir)] = g.Order
 +		}
++	}
++	for _, group := range groups {
++		if group.WorkingDir == "" {
++			continue
++		}
++		parts := strings.Split(filepath.Clean(group.WorkingDir), string(filepath.Separator))
++		keys := make([]string, len(parts))
++		for i, part := range parts {
++			prefix := strings.Join(parts[:i+1], string(filepath.Separator))
++			keys[i] = fmt.Sprintf("%08d:%s", orders[prefix], part)
++		}
++		pathKeys[group.Name] = strings.Join(keys, "\x00")
 +	}
 +	// Names remain the fallback for groups without a configured directory.
  	sort.Slice(otherGroups, func(i, j int) bool {
@@ -236,10 +647,10 @@ index 285116b..29f4106 100644
  
  	// Build final list: Pinned first (if has windows), then Default, then alphabetical
 diff --git a/pkg/grouping/grouper_test.go b/pkg/grouping/grouper_test.go
-index c1fad45..887e002 100644
+index c1fad45..d1cab4e 100644
 --- a/pkg/grouping/grouper_test.go
 +++ b/pkg/grouping/grouper_test.go
-@@ -1766,3 +1766,24 @@ func TestGroupWindowsWithOptions_PinnedAndNonPinnedMixed(t *testing.T) {
+@@ -1766,3 +1766,61 @@ func TestGroupWindowsWithOptions_PinnedAndNonPinnedMixed(t *testing.T) {
  		t.Errorf("Backend group should have 1 window, got %d", len(result[3].Windows))
  	}
  }
@@ -263,6 +674,103 @@ index c1fad45..887e002 100644
 +			t.Fatalf("position %d: got %s want %s", i, got[i].Name, name)
 +		}
 +	}
++}
++
++func TestReorderGroupsKeepsSubtree(t *testing.T) {
++	groups := []config.Group{
++		{Name: "a", WorkingDir: "/Projects/a"},
++		{Name: "turborand", WorkingDir: "/Projects/turborand"},
++		{Name: "cayenne", WorkingDir: "/Projects/turborand/cayenne"},
++		{Name: "vpn", WorkingDir: "/Projects/turborand/vpn"},
++		{Name: "deep", WorkingDir: "/Projects/turborand/cayenne/deep"},
++	}
++	if !ReorderSiblingGroups(groups, "turborand", "a") {
++		t.Fatal("root move rejected")
++	}
++	names := func() []string {
++		var out []string
++		for _, g := range GroupWindowsWithOptions(nil, groups, true) {
++			out = append(out, g.Name)
++		}
++		return out
++	}
++	check := func(want []string) {
++		got := names()
++		for i, n := range want {
++			if got[i] != n {
++				t.Fatalf("got %v want %v", got, want)
++			}
++		}
++	}
++	check([]string{"turborand", "cayenne", "deep", "vpn", "a"})
++	if !ReorderSiblingGroups(groups, "vpn", "cayenne") {
++		t.Fatal("sibling move rejected")
++	}
++	check([]string{"turborand", "vpn", "cayenne", "deep", "a"})
++	if ReorderSiblingGroups(groups, "vpn", "a") || ReorderSiblingGroups(groups, "cayenne", "turborand") {
++		t.Fatal("escaped parent")
++	}
++	check([]string{"turborand", "vpn", "cayenne", "deep", "a"})
++}
+diff --git a/pkg/grouping/reorder.go b/pkg/grouping/reorder.go
+new file mode 100644
+index 0000000..63a31b5
+--- /dev/null
++++ b/pkg/grouping/reorder.go
+@@ -0,0 +1,54 @@
++package grouping
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"path/filepath"
++)
++
++// ReorderSiblingGroups moves a group within its directory parent. Descendants
++// inherit the parent's sort-key prefix and therefore move with it as a block.
++func ReorderSiblingGroups(groups []config.Group, source, target string) bool {
++	dirs := map[string]string{}
++	for _, g := range groups {
++		if g.WorkingDir != "" {
++			dirs[g.Name] = filepath.Clean(g.WorkingDir)
++		}
++	}
++	if source == target || dirs[source] == "" || dirs[target] == "" || filepath.Dir(dirs[source]) != filepath.Dir(dirs[target]) {
++		return false
++	}
++	parent := filepath.Dir(dirs[source])
++	var siblings []string
++	from, to := -1, -1
++	for _, g := range GroupWindowsWithOptions(nil, groups, true) {
++		if dirs[g.Name] == "" || filepath.Dir(dirs[g.Name]) != parent {
++			continue
++		}
++		if g.Name == source {
++			from = len(siblings)
++		}
++		if g.Name == target {
++			to = len(siblings)
++		}
++		siblings = append(siblings, g.Name)
++	}
++	if from < 0 || to < 0 {
++		return false
++	}
++	if from < to {
++		copy(siblings[from:to], siblings[from+1:to+1])
++	} else {
++		copy(siblings[to+1:from+1], siblings[to:from])
++	}
++	siblings[to] = source
++	ranks := map[string]int{}
++	for i, name := range siblings {
++		ranks[name] = i + 1
++	}
++	for i := range groups {
++		if rank, ok := ranks[groups[i].Name]; ok {
++			groups[i].Order = rank
++		}
++	}
++	return true
 +}
 diff --git a/pkg/tmux/windows.go b/pkg/tmux/windows.go
 index 927cc14..d2e2da7 100644
@@ -338,7 +846,7 @@ index 927cc14..d2e2da7 100644
  			Index:            index,
  			Name:             stripANSI(parts[2]),
 diff --git a/tabby.tmux b/tabby.tmux
-index e19b394..efe6d6f 100755
+index e19b394..95c62cc 100755
 --- a/tabby.tmux
 +++ b/tabby.tmux
 @@ -113,7 +113,7 @@ fi
@@ -350,3 +858,12 @@ index e19b394..efe6d6f 100755
  
  # Window sizing: resize all windows/panes together when terminal resizes.
  # NOTE: `window-size manual` segfaults homebrew tmux inside
+@@ -243,7 +243,7 @@ if [[ "$PANE_HEADERS" == "true" ]]; then
+         fi
+     fi
+ else
+-    tmux set-option -g pane-border-status top
++    tmux set-option -g pane-border-status off
+     tmux set-option -g pane-border-lines "$BORDER_LINES"
+ fi
+ 

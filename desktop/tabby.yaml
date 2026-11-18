@@ -637,9 +637,9 @@ sidebar:
         bg: "#232629"
         bold: null
     pane_headers: false
-    new_tab_button: true
+    new_tab_button: false
     close_button: false
-    new_group_button: true
+    new_group_button: false
     show_empty_groups: false
     sort_by: group
     debug: false
@@ -956,8 +956,8 @@ busy_detection:
     ai_tools: []
     idle_timeout: 10
 terminal_title:
-    enabled: false
-    format: ""
+    enabled: true
+    format: "#{pane_title}"
 auto_theme:
     enabled: false
     mode: dark
