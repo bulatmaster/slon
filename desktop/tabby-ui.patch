@@ -1,5 +1,5 @@
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..ead06e1 100644
+index 6217de3..669fe68 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -78,7 +78,18 @@ index 6217de3..ead06e1 100644
  }
  
  // remoteHostAppearance returns the color/icon/group configured for an ssh/mosh
-@@ -14956,6 +14993,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -5428,7 +5465,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
+ 		}
+ 	}
+ 	for _, op := range pendingMoves {
+-		if op.src == activeBeforeMoves {
++		// The final hop of a permutation uses a temporary :index as src.
++		// Track the stable window ID, otherwise -d steals focus on that hop.
++		if op.winID == activeBeforeMoves {
+ 			tmuxRun("move-window", "-s", op.src, "-t", op.dst)
+ 			continue
+ 		}
+@@ -14956,6 +14995,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -95,7 +106,7 @@ index 6217de3..ead06e1 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -23566,6 +23613,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23615,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
