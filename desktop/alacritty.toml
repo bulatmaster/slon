@@ -15,6 +15,8 @@ program = "/home/bulat/Projects/_environment/agent-terminal/session"
 # Linux physical keys: T/Е=20, W/Ц=17, C/С=46, V/М=47, P/З=25.
 [keyboard]
 bindings = [
+# Physical B/И; F12 sequence is also understood by the overlay renderer.
+{ key = 48, mods = "Control|Shift", chars = "\u001b[24~" },
 { key = "F11", action = "ToggleFullscreen" },
 { key = 33, mods = "Super", action = "ToggleFullscreen" },
 { key = "Tab", mods = "Control", chars = "\u001b[90~" },
