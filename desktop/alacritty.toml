@@ -16,6 +16,7 @@ program = "/home/bulat/Projects/_environment/agent-terminal/session"
 [keyboard]
 bindings = [
 { key = "F11", action = "ToggleFullscreen" },
+{ key = 33, mods = "Super", action = "ToggleFullscreen" },
 { key = "Tab", mods = "Control", chars = "\u001b[90~" },
 { key = "Tab", mods = "Control|Shift", chars = "\u001b[91~" },
 { key = "Tab", mods = "Control|Alt", chars = "\u001b[97~" },
