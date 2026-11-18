@@ -6,6 +6,7 @@ import subprocess
 import sys
 import time
 import uuid
+from navigation import remember
 
 DELAY = 2.0
 
@@ -30,8 +31,11 @@ def main(args):
         tmux('if-shell', '-t', session, '-F', condition,
              'set-option -w -t ' + window + ' -u @agent_attention')
         return
+    remember(session, window)
     token = uuid.uuid4().hex
     tmux('set-option', '-t', session, '@agent_view_token', token)
+    if tmux('show-options', '-t', session, '-qv', '@agent_preview') == '1':
+        return
     if tmux('show-options', '-w', '-t', window, '-qv', '@agent_attention') != '1':
         return
     subprocess.Popen([sys.executable, str(Path(__file__).resolve()), '--wait', session, window, token],

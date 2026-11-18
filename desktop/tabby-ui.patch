@@ -1,5 +1,74 @@
+diff --git a/cmd/tabby/internal/daemon/auto_projects.go b/cmd/tabby/internal/daemon/auto_projects.go
+new file mode 100644
+index 0000000..9c02882
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/auto_projects.go
+@@ -0,0 +1,63 @@
++package daemon
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"github.com/brendandebeasi/tabby/pkg/grouping"
++	"github.com/brendandebeasi/tabby/pkg/tmux"
++	"os"
++	"path/filepath"
++)
++
++func (c *Coordinator) discoverLocalProjects(windows []tmux.Window) *config.Config {
++	cfg := c.GetConfig()
++	if cfg == nil {
++		return nil
++	}
++	root := filepath.Join(os.Getenv("HOME"), "Projects")
++	known := map[string]bool{}
++	for _, g := range cfg.Groups {
++		known[filepath.Clean(g.WorkingDir)] = true
++	}
++	var dirs []string
++	for _, w := range windows {
++		if w.RemoteHost != "" || hasRemoteContentPane(w) {
++			continue
++		}
++		dir := grouping.ProjectDirectory(firstPaneCWD(w), root, cfg.Groups)
++		if dir != "" && !known[dir] {
++			dirs = append(dirs, dir)
++			known[dir] = true
++		}
++	}
++	if len(dirs) == 0 {
++		return nil
++	}
++	// Read the latest file before adding entries, preserving manual ordering.
++	path := config.DefaultConfigPath()
++	updated, err := config.LoadConfig(path)
++	if err != nil {
++		return nil
++	}
++	for _, dir := range dirs {
++		exists := false
++		names := map[string]bool{}
++		for _, g := range updated.Groups {
++			if filepath.Clean(g.WorkingDir) == dir {
++				exists = true
++			}
++			names[g.Name] = true
++		}
++		if exists {
++			continue
++		}
++		name := filepath.Base(dir)
++		if names[name] {
++			name, _ = filepath.Rel(root, dir)
++		}
++		updated.Groups = append(updated.Groups, config.Group{Name: name, WorkingDir: dir, Theme: config.Theme{Bg: "#383838", Fg: "#dedede", ActiveIndicatorBg: "#e6e6e6"}})
++	}
++	if err := config.SaveConfig(path, updated); err != nil {
++		return nil
++	}
++	return updated
++}
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..5e271cb 100644
+index 6217de3..77261a5 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -90,7 +159,20 @@ index 6217de3..5e271cb 100644
  }
  
  // remoteHostAppearance returns the color/icon/group configured for an ssh/mosh
-@@ -5428,7 +5471,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
+@@ -5279,6 +5322,12 @@ func (c *Coordinator) fetchRefreshSnapshot() *refreshSnapshot {
+ 	}
+ 	rwParked := time.Now()
+ 
++	if discovered := c.discoverLocalProjects(windows); discovered != nil {
++		newCfg = discovered
++		c.stateMu.Lock()
++		c.config = discovered
++		c.stateMu.Unlock()
++	}
+ 	c.applyCWDIdentityMappings(windows)
+ 	rwIdentity := time.Now()
+ 
+@@ -5428,7 +5477,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
  		}
  	}
  	for _, op := range pendingMoves {
@@ -101,8 +183,54 @@ index 6217de3..5e271cb 100644
  			tmuxRun("move-window", "-s", op.src, "-t", op.dst)
  			continue
  		}
-@@ -14712,6 +14757,9 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -10588,6 +10639,9 @@ func (c *Coordinator) selectNeighborWindowFrom(currentWindowID string, delta int
+ 		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
+ 			continue
+ 		}
++		if c.collapsedGroups[w.Group] && w.ID != srcID && !w.Active {
++			continue
++		}
+ 		unfiltered = append(unfiltered, w.ID)
+ 		// Skip minimized windows unless it's the one we're cycling from —
+ 		// keeping the source in the list lets modulo arithmetic land on a
+@@ -10698,6 +10752,9 @@ func (c *Coordinator) selectNeighborWindowPerClient(sourceWindowID string, delta
+ 		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
+ 			continue
+ 		}
++		if c.collapsedGroups[w.Group] && w.ID != src && !w.Active {
++			continue
++		}
+ 		unfiltered = append(unfiltered, w.ID)
+ 		if w.Minimized && w.ID != src && !w.Active {
+ 			continue
+@@ -12494,7 +12551,7 @@ func (c *Coordinator) RenderForClient(clientID string, width, height int) *daemo
+ 	defer c.stateMu.RUnlock()
+ 
+ 	// Generate sidebar header (session name, gear, position toggle, collapse)
+-	headerContent, headerRegions := c.generateSidebarHeader(width, clientID)
++	headerContent, headerRegions := "", []daemon.ClickableRegion(nil) // project list starts at the top
+ 	headerLines := strings.Count(headerContent, "\n")
+ 
+ 	mainContent, mainRegions, floatLine := c.generateMainContent(clientID, width, height)
+@@ -14703,15 +14760,25 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 	}
+ 
+ 	// Persistent "0. Dashboard" entry above the first group.
+-	c.appendDashboardRow(&s, &regions, &currentLine, clientID, width, inactiveFg, activeIndicator)
++	// Dashboard shortcut hidden: only project groups are shown.
+ 
+ 	// Iterate over grouped windows (synthetic remembered list while gathered),
+ 	// with minimized tabs collected into a muted "Minimized" group at the bottom.
+ 	grouped := c.sidebarRenderGroups()
+ 	numGroups := len(grouped)
  	for gi, group := range grouped {
++		activeGroup := false
++		for _, w := range group.Windows {
++			if w.ID == clientID {
++				activeGroup = true
++				break
++			}
++		}
  		isLastGroup := gi == numGroups-1
  		theme := group.Theme
 +		// Local UI: all groups, including newly created ones, are monochrome.
@@ -111,7 +239,15 @@ index 6217de3..5e271cb 100644
  
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
-@@ -14771,7 +14819,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14746,6 +14813,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 		if icon != "" {
+ 			renderedIcon = icon
+ 		}
++		renderedIcon = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#555555")).Render(fmt.Sprintf("[%d]", gi+1)) + " " + renderedIcon
+ 		headerText = " " + headerText
+ 
+ 		// Track group header line
+@@ -14771,7 +14839,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
  				prefix := paintFg(collapseIcon+strings.Repeat(" ", iconPad), disclosureColor)
  				prefixW := uniseg.StringWidth(stripAnsi(prefix))
@@ -120,7 +256,7 @@ index 6217de3..5e271cb 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14806,7 +14854,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14806,7 +14874,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -129,7 +265,7 @@ index 6217de3..5e271cb 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14815,7 +14863,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14815,7 +14883,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// No windows - show header with group tree branch but no collapse icon
  				prefix := " "
  				prefixW := uniseg.StringWidth(prefix)
@@ -138,7 +274,7 @@ index 6217de3..5e271cb 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14845,7 +14893,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14845,7 +14913,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -147,7 +283,7 @@ index 6217de3..5e271cb 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14870,14 +14918,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14870,14 +14938,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  iconWidth,
@@ -164,7 +300,7 @@ index 6217de3..5e271cb 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14887,14 +14935,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14887,14 +14955,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  0,
@@ -181,7 +317,7 @@ index 6217de3..5e271cb 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14956,6 +15004,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14956,6 +15024,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -198,7 +334,22 @@ index 6217de3..5e271cb 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -15085,7 +15143,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15074,8 +15152,12 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 			displayName, remoteContinuation = c.remoteTabDisplay(win, displayName)
+ 			// ssh glyph sits ahead of the group marker: "<glyph> <marker> <name>".
+ 			displayName = composeTabMarker(c.sshTabGlyph(win), effectiveWindowMarker(win.Icon, group.Theme.Icon)) + displayName
+-			visualNum := c.windowVisualPos[win.ID]
+-			baseContent := fmt.Sprintf("%d. %s", visualNum, displayName)
++			baseContent := displayName
++			if activeGroup {
++				number := lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#555555")).Render(fmt.Sprintf("[%d]", wi+1))
++				baseContent = number + " " + displayName
++			}
++			baseContent = strings.NewReplacer("\x1b[0m", paintOpen(fgColor, bgColor, isActive), "\x1b[39m", paintOpen(fgColor, bgColor, isActive)).Replace(baseContent)
+ 
+ 			// Add pane count if collapsed
+ 			if hasPanes && isWindowCollapsed {
+@@ -15085,7 +15167,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  			// Calculate widths
  			// All windows: indicator(1) + branch first char(1) + [collapse icon or branch second char](1) = 3
  			prefixWidth := 3
@@ -207,7 +358,7 @@ index 6217de3..5e271cb 100644
  			windowContentWidth := width - prefixWidth - menuBtnW
  
  			// Word-wrap the inline label across up to MaxLines rows. line 1 = the
-@@ -15179,7 +15237,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15179,7 +15261,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
  
  				// Render hamburger menu button with matching background
@@ -216,7 +367,7 @@ index 6217de3..5e271cb 100644
  				if bgColor != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, rowEndBg, menuBtnW)
  				}
-@@ -15218,14 +15276,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15218,14 +15300,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  collapseColEnd,
@@ -233,7 +384,7 @@ index 6217de3..5e271cb 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15235,14 +15293,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15235,14 +15317,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  0,
@@ -250,7 +401,19 @@ index 6217de3..5e271cb 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15426,7 +15484,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15302,7 +15384,10 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 						}
+ 					}
+ 
+-					paneNum := fmt.Sprintf("%d.%d", visualNum, pane.Index)
++					paneNum := ""
++					if activeGroup {
++						paneNum = fmt.Sprintf("%d.%d", wi+1, pane.Index)
++					}
+ 					paneLabel := pane.Command
+ 					if pane.LockedTitle != "" {
+ 						paneLabel = pane.LockedTitle
+@@ -15426,7 +15511,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					}
  
  					var paneBtns string
@@ -259,7 +422,7 @@ index 6217de3..5e271cb 100644
  					paneBtns = menuBtn
  					if paneLineBg != "" {
  						paneBtns = c.applyBackgroundFill(paneBtns, paneRowEndBg, paneMenuW)
-@@ -15438,14 +15496,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15438,14 +15523,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  						StartLine: paneStartLine,
  						EndLine:   currentLine - 1,
  						StartCol:  0,
@@ -276,7 +439,7 @@ index 6217de3..5e271cb 100644
  						EndCol:    0,
  						Action:    "pane_menu",
  						Target:    pane.ID,
-@@ -16161,18 +16219,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
+@@ -16161,18 +16246,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
  		})
  	}
  
@@ -295,7 +458,7 @@ index 6217de3..5e271cb 100644
  	// Action buttons (new tab, new group, close, touch mode toggle)
  	actionZone := c.config.Sidebar.ActionZone
  	if actionZone == "" {
-@@ -16359,18 +16405,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
+@@ -16359,18 +16432,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
  	// Render top zone
  	topContent, topRegions := c.renderWidgetZone(topEntries, width)
  
@@ -314,7 +477,7 @@ index 6217de3..5e271cb 100644
  	// Render bottom zone
  	bottomContent, bottomRegions := c.renderWidgetZone(bottomEntries, width)
  
-@@ -19250,6 +19284,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
+@@ -19250,6 +19311,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
  	}
  
  	switch input.ResolvedAction {
@@ -388,7 +551,7 @@ index 6217de3..5e271cb 100644
  	case "select_window":
  		// While the dashboard is active the sidebar lists the remembered origin
  		// windows (which no longer exist). Clicking one restores everything,
-@@ -23395,7 +23496,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
+@@ -23395,7 +23523,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
  	// Reserve the same 2-col menu-button area the tab (line 1) reserves, and
  	// gradient over the SAME width, so the wrapped row's gradient lines up
  	// column-for-column with line 1 instead of stretching 2 cols wider.
@@ -397,7 +560,7 @@ index 6217de3..5e271cb 100644
  	avail := width - leadingW - menuBtnW
  	if avail < 1 {
  		avail = 1
-@@ -23566,6 +23667,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23694,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
@@ -692,6 +855,86 @@ index c1fad45..d1cab4e 100644
 +		t.Fatal("escaped parent")
 +	}
 +	check([]string{"turborand", "vpn", "cayenne", "deep", "a"})
++}
+diff --git a/pkg/grouping/project_directory.go b/pkg/grouping/project_directory.go
+new file mode 100644
+index 0000000..5593d37
+--- /dev/null
++++ b/pkg/grouping/project_directory.go
+@@ -0,0 +1,37 @@
++package grouping
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"os"
++	"path/filepath"
++	"strings"
++)
++
++// ProjectDirectory finds the nearest explicit project or existing group under
++// Projects. Ordinary source subdirectories keep their project's identity.
++func ProjectDirectory(cwd, root string, groups []config.Group) string {
++	cwd, root = filepath.Clean(cwd), filepath.Clean(root)
++	if !strings.HasPrefix(cwd, root+string(filepath.Separator)) {
++		return ""
++	}
++	known := map[string]bool{}
++	for _, g := range groups {
++		if g.WorkingDir != "" {
++			known[filepath.Clean(g.WorkingDir)] = true
++		}
++	}
++	for dir := cwd; dir != root; dir = filepath.Dir(dir) {
++		if known[dir] {
++			return dir
++		}
++		for _, marker := range []string{".git", "AGENTS.md", "CLAUDE.md"} {
++			if _, err := os.Stat(filepath.Join(dir, marker)); err == nil {
++				return dir
++			}
++		}
++		if filepath.Dir(dir) == root {
++			return dir
++		}
++	}
++	return ""
++}
+diff --git a/pkg/grouping/project_directory_test.go b/pkg/grouping/project_directory_test.go
+new file mode 100644
+index 0000000..72ef616
+--- /dev/null
++++ b/pkg/grouping/project_directory_test.go
+@@ -0,0 +1,31 @@
++package grouping
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"os"
++	"path/filepath"
++	"testing"
++)
++
++func TestNestedProjectDirectory(t *testing.T) {
++	root := t.TempDir()
++	parent := filepath.Join(root, "leadgen")
++	project := filepath.Join(parent, "spare_parts", "megakovsh")
++	child := filepath.Join(project, "engine")
++	if err := os.MkdirAll(child, 0755); err != nil {
++		t.Fatal(err)
++	}
++	if err := os.WriteFile(filepath.Join(project, "AGENTS.md"), nil, 0644); err != nil {
++		t.Fatal(err)
++	}
++	groups := []config.Group{{Name: "leadgen", WorkingDir: parent}}
++	if got := ProjectDirectory(child, root, groups); got != project {
++		t.Fatalf("got %s want %s", got, project)
++	}
++	if got := ProjectDirectory(parent, root, groups); got != parent {
++		t.Fatal(got)
++	}
++	if got := ProjectDirectory(filepath.Dir(root), root, groups); got != "" {
++		t.Fatal("outside Projects", got)
++	}
 +}
 diff --git a/pkg/grouping/reorder.go b/pkg/grouping/reorder.go
 new file mode 100644

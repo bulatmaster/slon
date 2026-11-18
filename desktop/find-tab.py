@@ -4,8 +4,10 @@ import curses
 import locale
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
+from navigation import reveal_group, recent, remember
 
 
 def tmux(*args):
@@ -42,12 +44,18 @@ def matching(rows, query):
     return [r for r in rows if all(t in (r['title'] + ' ' + r['group']).casefold() for t in terms)]
 
 
-def pick(screen, rows):
+def pick(screen, rows, preview):
     curses.curs_set(1)
     screen.keypad(True)
     query, selected = '', 0
+    previous = None
     while True:
-        filtered = matching(rows, query) if query.strip() else []
+        filtered = matching(rows, query)
+        if filtered:
+            selected = min(selected, len(filtered)-1)
+            if filtered[selected]['window'] != previous:
+                preview(filtered[selected])
+                previous = filtered[selected]['window']
         selected = min(selected, max(0, len(filtered)-1))
         height, width = screen.getmaxyx()
         screen.erase()
@@ -55,8 +63,8 @@ def pick(screen, rows):
             if 0 <= y < height:
                 try: screen.addnstr(y, 1, text, max(0, width-3), attr)
                 except curses.error: pass
-        line(0, 'Поиск вкладки', curses.A_BOLD)
-        # Wide, padded input field; results appear only after typing.
+        line(0, 'Недавние вкладки — начните вводить для поиска', curses.A_BOLD)
+        # Wide input with recent tabs immediately visible below.
         field_width = max(1, width-5)
         shown = query[-max(1, field_width-3):]
         line(2, '┌' + '─'*field_width + '┐')
@@ -69,7 +77,7 @@ def pick(screen, rows):
             line(6+i-start, ('▶ ' if i==selected else '  ') + text, curses.A_REVERSE | curses.A_BOLD if i==selected else 0)
         if not filtered:
             line(6, 'Совпадений нет' if query.strip() else 'Введите название задачи или проекта', curses.A_DIM)
-        line(height-1, '↑↓ выбрать · Enter открыть · Esc отмена', curses.A_DIM)
+        line(height-1, '↑↓ предпросмотр · Enter оставить · Esc вернуться', curses.A_DIM)
         try: screen.move(3, min(width-3, 3+len(shown)))
         except curses.error: pass
         screen.refresh()
@@ -88,10 +96,48 @@ def main():
     locale.setlocale(locale.LC_ALL, '')
     if sys.argv[1] == '--pick':
         client, session = sys.argv[2:4]
-        chosen = curses.wrapper(pick, entries(session))
-        if chosen:
-            tmux('select-pane', '-t', chosen['pane'])
-            tmux('switch-client', '-c', client, '-t', session+':'+chosen['window'])
+        original = tmux('display-message', '-c', client, '-p', '#{window_id}')
+        original_pane = tmux('display-message', '-c', client, '-p', '#{pane_id}')
+        remember(session, original)
+        history = recent(session)
+        rows = entries(session)
+        rows.sort(key=lambda r: history.index(r['window']) if r['window'] in history else len(history))
+        tmux('set-option', '-t', session, '@agent_preview', '1')
+        # Invalidate any acknowledgement timer already running on entry.
+        tmux('set-option', '-t', session, '@agent_view_token', 'preview')
+        chosen = None
+        def preview(row):
+            try:
+                tmux('select-pane', '-t', row['pane'])
+                tmux('switch-client', '-c', client, '-t', session+':'+row['window'])
+            except subprocess.CalledProcessError:
+                pass  # A tab can close while the picker is open.
+        def cancel_preview(signum, frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGHUP, cancel_preview)
+        signal.signal(signal.SIGTERM, cancel_preview)
+        try:
+            chosen = curses.wrapper(pick, rows, preview)
+        except KeyboardInterrupt:
+            chosen = None
+        finally:
+            if chosen:
+                try:
+                    reveal_group(chosen['group'])
+                    preview(chosen)
+                except subprocess.SubprocessError:
+                    chosen = None
+            if not chosen:
+                try:
+                    tmux('select-pane', '-t', original_pane)
+                    tmux('switch-client', '-c', client, '-t', session+':'+original)
+                except subprocess.CalledProcessError:
+                    pass
+            tmux('set-option', '-t', session, '-u', '@agent_preview')
+            target = chosen['window'] if chosen else original
+            remember(session, target)
+            subprocess.run([sys.executable, str(Path(__file__).with_name('ack-notification.py')), session, target], check=False)
+
     else:
         client = sys.argv[1]
         session = tmux('display-message', '-c', client, '-p', '#{session_id}')
