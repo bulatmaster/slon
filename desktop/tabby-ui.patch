@@ -68,7 +68,7 @@ index 0000000..9c02882
 +	return updated
 +}
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..ce645bb 100644
+index 6217de3..6666eaf 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -239,7 +239,23 @@ index 6217de3..ce645bb 100644
  
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
-@@ -14746,6 +14813,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14722,9 +14789,13 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 
+ 		isCollapsed := c.collapsedGroups[group.Name]
+ 
+-		// Group header style
++		// Highlight the current renderer's project independently of its tab rows.
++		headerFg, headerBg := inactiveFg, theme.Bg
++		if activeGroup {
++			headerFg, headerBg = "#171717", "#bcbcbc"
++		}
+ 		headerStyle := lipgloss.NewStyle().
+-			Foreground(lipgloss.Color(inactiveFg)).
++			Foreground(lipgloss.Color(headerFg)).
+ 			Bold(true)
+ 
+ 		// Collapse indicator
+@@ -14746,6 +14817,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  		if icon != "" {
  			renderedIcon = icon
  		}
@@ -247,7 +263,16 @@ index 6217de3..ce645bb 100644
  		headerText = " " + headerText
  
  		// Track group header line
-@@ -14771,7 +14839,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14760,7 +14832,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 
+ 		// Render group header
+ 		{
+-			bg := theme.Bg
++			bg := headerBg
+ 			if strings.EqualFold(bg, "transparent") {
+ 				bg = ""
+ 			}
+@@ -14771,7 +14843,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
  				prefix := paintFg(collapseIcon+strings.Repeat(" ", iconPad), disclosureColor)
  				prefixW := uniseg.StringWidth(stripAnsi(prefix))
@@ -256,7 +281,7 @@ index 6217de3..ce645bb 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14806,7 +14874,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14806,7 +14878,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -265,7 +290,7 @@ index 6217de3..ce645bb 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14815,7 +14883,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14815,7 +14887,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// No windows - show header with group tree branch but no collapse icon
  				prefix := " "
  				prefixW := uniseg.StringWidth(prefix)
@@ -274,7 +299,7 @@ index 6217de3..ce645bb 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14845,7 +14913,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14845,7 +14917,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -283,7 +308,7 @@ index 6217de3..ce645bb 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14870,14 +14938,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14870,14 +14942,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  iconWidth,
@@ -300,7 +325,7 @@ index 6217de3..ce645bb 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14887,14 +14955,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14887,14 +14959,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  0,
@@ -317,7 +342,7 @@ index 6217de3..ce645bb 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14956,6 +15024,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14956,6 +15028,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -334,7 +359,7 @@ index 6217de3..ce645bb 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -15074,8 +15152,12 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15074,8 +15156,12 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  			displayName, remoteContinuation = c.remoteTabDisplay(win, displayName)
  			// ssh glyph sits ahead of the group marker: "<glyph> <marker> <name>".
  			displayName = composeTabMarker(c.sshTabGlyph(win), effectiveWindowMarker(win.Icon, group.Theme.Icon)) + displayName
@@ -349,7 +374,7 @@ index 6217de3..ce645bb 100644
  
  			// Add pane count if collapsed
  			if hasPanes && isWindowCollapsed {
-@@ -15085,7 +15167,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15085,7 +15171,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  			// Calculate widths
  			// All windows: indicator(1) + branch first char(1) + [collapse icon or branch second char](1) = 3
  			prefixWidth := 3
@@ -358,7 +383,7 @@ index 6217de3..ce645bb 100644
  			windowContentWidth := width - prefixWidth - menuBtnW
  
  			// Word-wrap the inline label across up to MaxLines rows. line 1 = the
-@@ -15179,7 +15261,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15179,7 +15265,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
  
  				// Render hamburger menu button with matching background
@@ -367,7 +392,7 @@ index 6217de3..ce645bb 100644
  				if bgColor != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, rowEndBg, menuBtnW)
  				}
-@@ -15218,14 +15300,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15218,14 +15304,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  collapseColEnd,
@@ -384,7 +409,7 @@ index 6217de3..ce645bb 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15235,14 +15317,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15235,14 +15321,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  0,
@@ -401,7 +426,7 @@ index 6217de3..ce645bb 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15302,7 +15384,10 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15302,7 +15388,10 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  						}
  					}
  
@@ -413,7 +438,7 @@ index 6217de3..ce645bb 100644
  					paneLabel := pane.Command
  					if pane.LockedTitle != "" {
  						paneLabel = pane.LockedTitle
-@@ -15426,7 +15511,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15426,7 +15515,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					}
  
  					var paneBtns string
@@ -422,7 +447,7 @@ index 6217de3..ce645bb 100644
  					paneBtns = menuBtn
  					if paneLineBg != "" {
  						paneBtns = c.applyBackgroundFill(paneBtns, paneRowEndBg, paneMenuW)
-@@ -15438,14 +15523,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15438,14 +15527,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  						StartLine: paneStartLine,
  						EndLine:   currentLine - 1,
  						StartCol:  0,
@@ -439,7 +464,7 @@ index 6217de3..ce645bb 100644
  						EndCol:    0,
  						Action:    "pane_menu",
  						Target:    pane.ID,
-@@ -16161,18 +16246,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
+@@ -16161,18 +16250,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
  		})
  	}
  
@@ -458,7 +483,7 @@ index 6217de3..ce645bb 100644
  	// Action buttons (new tab, new group, close, touch mode toggle)
  	actionZone := c.config.Sidebar.ActionZone
  	if actionZone == "" {
-@@ -16359,18 +16432,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
+@@ -16359,18 +16436,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
  	// Render top zone
  	topContent, topRegions := c.renderWidgetZone(topEntries, width)
  
@@ -477,7 +502,7 @@ index 6217de3..ce645bb 100644
  	// Render bottom zone
  	bottomContent, bottomRegions := c.renderWidgetZone(bottomEntries, width)
  
-@@ -19250,6 +19311,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
+@@ -19250,6 +19315,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
  	}
  
  	switch input.ResolvedAction {
@@ -551,7 +576,7 @@ index 6217de3..ce645bb 100644
  	case "select_window":
  		// While the dashboard is active the sidebar lists the remembered origin
  		// windows (which no longer exist). Clicking one restores everything,
-@@ -23395,7 +23523,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
+@@ -23395,7 +23527,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
  	// Reserve the same 2-col menu-button area the tab (line 1) reserves, and
  	// gradient over the SAME width, so the wrapped row's gradient lines up
  	// column-for-column with line 1 instead of stretching 2 cols wider.
@@ -560,7 +585,7 @@ index 6217de3..ce645bb 100644
  	avail := width - leadingW - menuBtnW
  	if avail < 1 {
  		avail = 1
-@@ -23566,6 +23694,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23698,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
  
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
