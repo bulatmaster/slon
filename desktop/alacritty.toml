@@ -15,6 +15,7 @@ program = "/home/bulat/Projects/_environment/agent-terminal/session"
 # Linux physical keys: T/Е=20, W/Ц=17, C/С=46, V/М=47, P/З=25.
 [keyboard]
 bindings = [
+{ key = "F11", action = "ToggleFullscreen" },
 { key = "Tab", mods = "Control", chars = "\u001b[90~" },
 { key = "Tab", mods = "Control|Shift", chars = "\u001b[91~" },
 { key = "Tab", mods = "Control|Alt", chars = "\u001b[97~" },
