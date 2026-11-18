@@ -17,6 +17,7 @@ program = "/home/bulat/Projects/_environment/agent-terminal/session"
 bindings = [
 { key = "Tab", mods = "Control", chars = "\u001b[90~" },
 { key = "Tab", mods = "Control|Shift", chars = "\u001b[91~" },
+{ key = "Tab", mods = "Control|Alt", chars = "\u001b[97~" },
 { key = "Tab", mods = "Control|Shift|Alt", chars = "\u001b[96~" },
 { key = 20, mods = "Control|Shift", chars = "\u001b[92~" },
 { key = 17, mods = "Control|Shift", chars = "\u001b[93~" },
