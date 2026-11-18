@@ -65,6 +65,16 @@ def reveal_group(group):
                    check=True, timeout=3, stdout=subprocess.DEVNULL)
 
 
+def adjacent_group_number(rows, current, delta):
+    groups = list(dict.fromkeys(g for _, g in rows))
+    if not groups:
+        return None
+    group = next((g for wid, g in rows if wid == current), None)
+    if group not in groups:
+        return 1 if delta > 0 else len(groups)
+    return (groups.index(group) + delta) % len(groups) + 1
+
+
 def main(args):
     mode, digit, client = args
     number = int(digit) or 10
@@ -74,6 +84,11 @@ def main(args):
     remember(session, current)
     last = ''
     groups = list(dict.fromkeys(g for _, g in rows))
+    if mode == 'cycle-group':
+        number = adjacent_group_number(rows, current, int(digit))
+        if number is None:
+            return
+        mode = 'group'
     if mode == 'group' and 1 <= number <= len(groups):
         last = tmux('show-options', '-t', session, '-qv', memory_key(groups[number-1]))
     target = choose(rows, current, mode, number, last)

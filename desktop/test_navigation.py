@@ -1,5 +1,5 @@
 import unittest
-from navigation import choose
+from navigation import choose, adjacent_group_number
 
 
 class NavigationTest(unittest.TestCase):
@@ -22,6 +22,14 @@ class NavigationTest(unittest.TestCase):
     def test_order_follows_reordered_sidebar(self):
         rows = self.rows[2:] + self.rows[:2]
         self.assertEqual(choose(rows, '@8', 'group', 1, '@9'), '@9')
+
+    def test_group_cycle_wraps_both_directions(self):
+        rows = self.rows + [('@12', 'three')]
+        self.assertEqual(adjacent_group_number(rows, '@2', 1), 2)
+        self.assertEqual(adjacent_group_number(rows, '@9', -1), 1)
+        self.assertEqual(adjacent_group_number(rows, '@8', -1), 3)
+        self.assertEqual(adjacent_group_number(rows, '@12', 1), 1)
+        self.assertIsNone(adjacent_group_number([], '@8', 1))
 
 if __name__ == '__main__':
     unittest.main()

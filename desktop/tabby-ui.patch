@@ -68,7 +68,7 @@ index 0000000..9c02882
 +	return updated
 +}
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..77261a5 100644
+index 6217de3..ce645bb 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
 @@ -960,7 +960,7 @@ type Coordinator struct {
@@ -243,7 +243,7 @@ index 6217de3..77261a5 100644
  		if icon != "" {
  			renderedIcon = icon
  		}
-+		renderedIcon = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#555555")).Render(fmt.Sprintf("[%d]", gi+1)) + " " + renderedIcon
++		renderedIcon = "  " + lipgloss.NewStyle().Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#555555")).Render(fmt.Sprintf("〔%d〕", gi+1)) + renderedIcon
  		headerText = " " + headerText
  
  		// Track group header line
