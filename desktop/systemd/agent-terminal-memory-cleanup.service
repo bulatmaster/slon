@@ -1,0 +1,6 @@
+[Unit]
+Description=Thaw sleeping agents whose terminal was closed
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 %h/Projects/_environment/agent-terminal/memory.py cleanup

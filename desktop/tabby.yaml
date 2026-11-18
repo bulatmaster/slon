@@ -18,7 +18,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/_environment
     - name: astraimage
       pattern: ""
@@ -30,7 +30,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/astraimage
     - name: baursak
       pattern: ""
@@ -42,7 +42,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/baursak
     - name: caravan22
       pattern: ""
@@ -54,7 +54,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/caravan22
     - name: denis_arslanov
       pattern: ""
@@ -66,7 +66,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/denis_arslanov
     - name: ilya_bortnikov
       pattern: ""
@@ -78,7 +78,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/ilya_bortnikov
     - name: leadgen
       pattern: ""
@@ -90,7 +90,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/leadgen
     - name: magicmoon
       pattern: ""
@@ -102,7 +102,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/magicmoon
     - name: turborand
       pattern: ""
@@ -114,7 +114,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand
     - name: voenkomat
       pattern: ""
@@ -126,7 +126,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/voenkomat
     - name: allcarhistory
       pattern: ""
@@ -138,7 +138,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/allcarhistory
     - name: asr_api
       pattern: ""
@@ -150,7 +150,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/asr_api
     - name: bitrix24
       pattern: ""
@@ -162,7 +162,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/bitrix24
     - name: cayenne
       pattern: ""
@@ -174,7 +174,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/cayenne
     - name: crypto
       pattern: ""
@@ -186,7 +186,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/crypto
     - name: darknet
       pattern: ""
@@ -198,7 +198,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/darknet
     - name: dashboard
       pattern: ""
@@ -210,7 +210,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/dashboard
     - name: ecp
       pattern: ""
@@ -222,7 +222,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/ecp
     - name: general_bot
       pattern: ""
@@ -234,7 +234,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/general_bot
     - name: hh_calls
       pattern: ""
@@ -246,7 +246,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/hh_calls
     - name: historyvincars
       pattern: ""
@@ -258,7 +258,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/historyvincars
     - name: klimat035
       pattern: ""
@@ -270,7 +270,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/klimat035
     - name: laptops
       pattern: ""
@@ -282,7 +282,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/laptops
     - name: mail_digest
       pattern: ""
@@ -294,7 +294,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/mail_digest
     - name: mastercard_turbopro
       pattern: ""
@@ -306,7 +306,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/mastercard_turbopro
     - name: matrix
       pattern: ""
@@ -318,7 +318,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/matrix
     - name: msg-parts
       pattern: ""
@@ -330,7 +330,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/msg-parts
     - name: phone_farm
       pattern: ""
@@ -342,7 +342,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/phone_farm
     - name: redctar
       pattern: ""
@@ -354,7 +354,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/redctar
     - name: sale_manager_zp_demo
       pattern: ""
@@ -366,7 +366,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/sale_manager_zp_demo
     - name: server
       pattern: ""
@@ -378,7 +378,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/server
     - name: snipe
       pattern: ""
@@ -390,7 +390,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/snipe
     - name: stkh-dashboard
       pattern: ""
@@ -402,7 +402,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/stkh-dashboard
     - name: syncopa
       pattern: ""
@@ -414,7 +414,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/syncopa
     - name: telephony_intl
       pattern: ""
@@ -426,7 +426,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/telephony_intl
     - name: tender_digest
       pattern: ""
@@ -438,7 +438,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/tender_digest
     - name: turbodrive
       pattern: ""
@@ -450,7 +450,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/turbodrive
     - name: turboparts_website
       pattern: ""
@@ -462,7 +462,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/turboparts_website
     - name: turbopro-am
       pattern: ""
@@ -474,7 +474,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/turbopro-am
     - name: turborand_website
       pattern: ""
@@ -486,7 +486,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/turborand_website
     - name: vaultwarden
       pattern: ""
@@ -498,7 +498,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/vaultwarden
     - name: vpn
       pattern: ""
@@ -510,7 +510,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/vpn
     - name: zzap
       pattern: ""
@@ -522,7 +522,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/turborand/zzap
     - name: bitrix
       pattern: ""
@@ -534,7 +534,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/denis_arslanov/bitrix
     - name: estatemarket
       pattern: ""
@@ -546,7 +546,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/denis_arslanov/estatemarket
     - name: solum estates
       pattern: ""
@@ -558,7 +558,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: '/home/bulat/Projects/denis_arslanov/solum estates '
     - name: verdiktum-voen
       pattern: ""
@@ -570,7 +570,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/denis_arslanov/verdiktum-voen
     - name: voen-zaschita
       pattern: ""
@@ -582,7 +582,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/denis_arslanov/voen-zaschita
     - name: sidebar
       pattern: ^sidebar\|
@@ -594,7 +594,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: ""
     - name: Default
       pattern: .*
@@ -606,7 +606,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: ""
     - name: __scratch
       pattern: ""
@@ -618,7 +618,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/__scratch
     - name: megakovsh
       pattern: ""
@@ -630,7 +630,7 @@ groups:
         inactive_bg: ""
         inactive_fg: ""
         icon: ""
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
       working_dir: /home/bulat/Projects/leadgen/spare_parts/megakovsh
 bindings:
     toggle_sidebar: ""
@@ -686,7 +686,7 @@ sidebar:
         active_indicator_frames:
             - ▶
         active_indicator_fg: '#171717'
-        active_indicator_bg: '#e6e6e6'
+        active_indicator_bg: '#a9c7b0'
         tree_fg: ""
         tree_bg: ""
         tree_branch: ├─

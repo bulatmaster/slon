@@ -27,3 +27,10 @@ cp "$root/agent-terminal.desktop" "$HOME/.local/share/applications/agent-termina
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 
 python3 "$root/install-notifications.py"
+
+"$root/install-memory-helper.sh"
+for unit in agent-terminal-memory-cleanup.service agent-terminal-memory-cleanup.timer; do
+    ln -sfn "$root/systemd/$unit" "$HOME/.config/systemd/user/$unit"
+done
+systemctl --user daemon-reload
+systemctl --user enable --now agent-terminal-memory-cleanup.timer
