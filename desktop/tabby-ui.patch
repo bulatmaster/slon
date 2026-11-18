@@ -896,10 +896,42 @@ index e898950..18e640d 100644
  	// Make the border TEXT contrast-aware against its own border bg, so the pane
  	// titlebar reads the same as the sidebar tab (dark text on a light tab colour,
 diff --git a/cmd/tabby/internal/sidebar/sidebar.go b/cmd/tabby/internal/sidebar/sidebar.go
-index 0c9f8d7..f078cb6 100644
+index 0c9f8d7..4c26c24 100644
 --- a/cmd/tabby/internal/sidebar/sidebar.go
 +++ b/cmd/tabby/internal/sidebar/sidebar.go
-@@ -159,6 +159,8 @@ type rendererModel struct {
+@@ -32,6 +32,7 @@ import (
+ 
+ 	"github.com/brendandebeasi/tabby/pkg/daemon"
+ 	"github.com/brendandebeasi/tabby/pkg/renderer"
++	"github.com/brendandebeasi/tabby/pkg/sidebarhover"
+ 	"github.com/brendandebeasi/tabby/pkg/textwidth"
+ 	"github.com/brendandebeasi/tabby/pkg/tmux"
+ )
+@@ -120,13 +121,17 @@ const (
+ )
+ 
+ // rendererModel is a minimal Bubbletea model for the renderer
++type hoverExpiryMsg uint64
++
+ type rendererModel struct {
+-	conn      net.Conn
+-	target    daemon.RenderTarget
+-	clientID  string // derived from target.Key(); kept for log continuity
+-	width     int
+-	height    int
+-	connected bool
++	hoverGeneration uint64
++	hover           sidebarhover.State
++	conn            net.Conn
++	target          daemon.RenderTarget
++	clientID        string // derived from target.Key(); kept for log continuity
++	width           int
++	height          int
++	connected       bool
+ 
+ 	// Debounce generation counter for WindowSizeMsg. Incremented on every
+ 	// size event; resizeFlushMsg only fires a sendResize when its captured
+@@ -159,6 +164,8 @@ type rendererModel struct {
  	mouseDownPos    struct{ X, Y int }
  	mouseDownValid  bool
  	longPressActive bool
@@ -908,7 +940,46 @@ index 0c9f8d7..f078cb6 100644
  	skipNextRelease bool // Set when menu closes to prevent false drag detection
  
  	// clientProfile is the daemon's classification of the focused tmux client,
-@@ -709,6 +711,7 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+@@ -422,6 +429,7 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		})
+ 
+ 	case tea.BlurMsg:
++		m.hover.Valid = false
+ 		m.mouseDownValid = false
+ 		m.longPressActive = false
+ 		m.mouseDownTime = time.Time{}
+@@ -529,6 +537,10 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		return m, tickCmd()
+ 
+ 	case tea.KeyMsg:
++		if msg.String() == "f13" {
++			m.hover.Valid = false
++			return m, nil
++		}
+ 		if m.colorPickerShowing {
+ 			return (&m).handleColorPickerKey(msg)
+ 		}
+@@ -578,7 +590,19 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		}
+ 		return m, nil
+ 
++	case hoverExpiryMsg:
++		if uint64(msg) == m.hoverGeneration {
++			m.hover.Valid = false
++		}
++		return m, nil
++
+ 	case tea.MouseMsg:
++		m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
++		if msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonNone && !m.menuShowing {
++			m.hoverGeneration++
++			generation := m.hoverGeneration
++			return m, tea.Tick(1200*time.Millisecond, func(time.Time) tea.Msg { return hoverExpiryMsg(generation) })
++		}
+ 		return (&m).handleMouse(msg)
+ 
+ 	case longPressMsg:
+@@ -709,6 +733,7 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
  
  		if msg.Button == tea.MouseButtonLeft {
  			m.mouseDownValid = true
@@ -916,7 +987,7 @@ index 0c9f8d7..f078cb6 100644
  			m.mouseDownTime = time.Now()
  			m.mouseDownPos = struct{ X, Y int }{msg.X, msg.Y}
  			m.longPressActive = m.clientProfile == "phone"
-@@ -776,12 +779,13 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+@@ -776,12 +801,13 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
  
  		dx := abs(msg.X - m.mouseDownPos.X)
  		dy := abs(msg.Y - m.mouseDownPos.Y)
@@ -934,7 +1005,7 @@ index 0c9f8d7..f078cb6 100644
  			}
  			return *m, nil
  		}
-@@ -792,8 +796,31 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+@@ -792,8 +818,31 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
  	return *m, nil
  }
  
@@ -966,7 +1037,7 @@ index 0c9f8d7..f078cb6 100644
  	// Double-click on rightmost columns toggles sidebar collapse/expand
  	if button == tea.MouseButtonLeft && !isSimulated {
  		now := time.Now()
-@@ -876,6 +903,10 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+@@ -876,6 +925,10 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
  		}
  	}
  
@@ -977,7 +1048,7 @@ index 0c9f8d7..f078cb6 100644
  	// Get our actual pane ID (not client/window ID) for resize and context menus
  	paneID := os.Getenv("TMUX_PANE")
  	if paneID == "" {
-@@ -883,25 +914,6 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+@@ -883,25 +936,6 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
  		paneID = strings.TrimSpace(string(out))
  	}
  
@@ -1003,11 +1074,48 @@ index 0c9f8d7..f078cb6 100644
  	buttonStr := ""
  	switch button {
  	case tea.MouseButtonLeft:
+@@ -2130,9 +2164,9 @@ func (m rendererModel) View() string {
+ 			line += strings.Repeat(" ", m.width-lineWidth)
+ 		}
+ 		if m.sidebarBg != "" {
+-			visible = append(visible, bgStyle.Render(line))
++			visible = append(visible, m.hover.Paint(bgStyle.Render(line), i, m.scrollY, m.width, m.regions))
+ 		} else {
+-			visible = append(visible, line)
++			visible = append(visible, m.hover.Paint(line, i, m.scrollY, m.width, m.regions))
+ 		}
+ 	}
+ 
+@@ -2359,7 +2393,7 @@ func Run(args []string) int {
+ 		sendMu:        &sync.Mutex{},
+ 	}
+ 
+-	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus())
++	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
+ 	globalProgram = p
+ 
+ 	// Handle signals for graceful shutdown
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-index 34c0652..b78288c 100644
+index 34c0652..db4edde 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-@@ -119,7 +119,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -22,6 +22,7 @@ import (
+ 
+ 	"github.com/brendandebeasi/tabby/pkg/daemon"
+ 	"github.com/brendandebeasi/tabby/pkg/renderer"
++	"github.com/brendandebeasi/tabby/pkg/sidebarhover"
+ 	"github.com/brendandebeasi/tabby/pkg/textwidth"
+ 	"github.com/brendandebeasi/tabby/pkg/tmux"
+ )
+@@ -41,6 +42,7 @@ var debugLog *log.Logger
+ // It connects to the daemon as "popup:{sessionID}", receives render frames,
+ // and exits on Esc (which closes the tmux display-popup).
+ type popupModel struct {
++	hover     sidebarhover.State
+ 	conn      net.Conn
+ 	target    daemon.RenderTarget
+ 	clientID  string // derived from target.Key(); kept for log continuity
+@@ -119,7 +121,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  
  	case tea.KeyMsg:
  		switch msg.String() {
@@ -1016,6 +1124,34 @@ index 34c0652..b78288c 100644
  			if m.connected {
  				m.sendUnsubscribe()
  			}
+@@ -136,6 +138,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		return m, nil
+ 
+ 	case tea.MouseMsg:
++		m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
+ 		if m.connected && msg.Action == tea.MouseActionPress {
+ 			// Tap anywhere on the big bottom close button dismisses the popup.
+ 			if msg.Y >= m.height-closeButtonHeight {
+@@ -295,8 +298,8 @@ func (m popupModel) View() string {
+ 	visible := lines[start:end]
+ 
+ 	out := make([]string, 0, m.height)
+-	for _, l := range visible {
+-		out = append(out, bgPad(l))
++	for i, l := range visible {
++		out = append(out, m.hover.Paint(bgPad(l), start+i, start, m.width, m.regions))
+ 	}
+ 	// Fill any remaining content rows so the surface is fully painted.
+ 	for len(out) < visibleLines {
+@@ -487,7 +490,7 @@ func Run(args []string) int {
+ 		sendMu: &sync.Mutex{},
+ 	}
+ 
+-	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
++	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion())
+ 	globalProgram = p
+ 
+ 	sigCh := make(chan os.Signal, 1)
 diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go
 index a5653da..b58a186 100644
 --- a/pkg/colors/themes.go
@@ -1310,6 +1446,86 @@ index 0000000..63a31b5
 +		}
 +	}
 +	return true
++}
+diff --git a/pkg/sidebarhover/hover.go b/pkg/sidebarhover/hover.go
+new file mode 100644
+index 0000000..5761510
+--- /dev/null
++++ b/pkg/sidebarhover/hover.go
+@@ -0,0 +1,40 @@
++// Package sidebarhover paints local pointer feedback without daemon actions.
++package sidebarhover
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/daemon"
++	"regexp"
++	"strings"
++)
++
++type State struct {
++	X, Y  int
++	Valid bool
++}
++
++var sgr = regexp.MustCompile(`\x1b\[[0-9;:]*m`)
++
++func (s State) Paint(line string, row, offset, width int, regions []daemon.ClickableRegion) string {
++	if !s.Valid || s.X < 0 || s.X >= width {
++		return line
++	}
++	for _, r := range regions {
++		switch r.Action {
++		case "select_window", "group_header", "toggle_group", "toggle_panes":
++		default:
++			continue
++		}
++		if s.Y+offset < r.StartLine || s.Y+offset > r.EndLine || row < r.StartLine || row > r.EndLine {
++			continue
++		}
++		// Preserve the active tab's green and the active group's dark text.
++		bg := "\x1b[48;2;65;70;73m"
++		if strings.Contains(line, "48;2;143;189;137") {
++			bg = "\x1b[48;2;158;204;152m"
++		} else if strings.Contains(line, "48;2;188;188;188") {
++			bg = "\x1b[48;2;207;207;207m"
++		}
++		return bg + sgr.ReplaceAllStringFunc(line, func(code string) string { return code + bg }) + "\x1b[0m"
++	}
++	return line
++}
+diff --git a/pkg/sidebarhover/hover_test.go b/pkg/sidebarhover/hover_test.go
+new file mode 100644
+index 0000000..4126aa5
+--- /dev/null
++++ b/pkg/sidebarhover/hover_test.go
+@@ -0,0 +1,28 @@
++package sidebarhover
++
++import (
++	"github.com/brendandebeasi/tabby/pkg/daemon"
++	"strings"
++	"testing"
++)
++
++func TestHover(t *testing.T) {
++	regions := []daemon.ClickableRegion{{StartLine: 4, EndLine: 6, Action: "select_window", Target: "@1"}}
++	state := State{X: 5, Y: 2, Valid: true}
++	for _, row := range []int{4, 5, 6} {
++		if !strings.Contains(state.Paint("task", row, 3, 38, regions), "48;2;65;70;73") {
++			t.Fatal("wrapped row not highlighted")
++		}
++	}
++	if state.Paint("other", 7, 3, 38, regions) != "other" {
++		t.Fatal("other tab highlighted")
++	}
++	green := "\x1b[48;2;143;189;137mactive\x1b[0m"
++	if !strings.Contains(state.Paint(green, 4, 3, 38, regions), "48;2;158;204;152") {
++		t.Fatal("active green lost")
++	}
++	state.Valid = false
++	if state.Paint(green, 4, 3, 38, regions) != green {
++		t.Fatal("hover remains on exit")
++	}
 +}
 diff --git a/pkg/tmux/windows.go b/pkg/tmux/windows.go
 index 927cc14..042d049 100644
