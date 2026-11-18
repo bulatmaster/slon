@@ -1,9 +1,9 @@
 diff --git a/cmd/tabby/internal/daemon/agent_menu.go b/cmd/tabby/internal/daemon/agent_menu.go
 new file mode 100644
-index 0000000..4dd9d88
+index 0000000..229176c
 --- /dev/null
 +++ b/cmd/tabby/internal/daemon/agent_menu.go
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,146 @@
 +package daemon
 +
 +import (
@@ -47,12 +47,14 @@ index 0000000..4dd9d88
 +}
 +
 +func (c *Coordinator) showAgentMenu(clientID, scope, target string, pos menuPosition) {
++	title := target
 +	if scope == "window" {
 +		w := findWindowByTarget(c.windows, target)
 +		if w == nil {
 +			return
 +		}
 +		target = w.ID
++		title = stripAnsi(c.composeTabBaseName(*w))
 +	}
 +	ids := c.agentMenuWindows(scope, target)
 +	if len(ids) == 0 {
@@ -70,7 +72,7 @@ index 0000000..4dd9d88
 +	if sleeping {
 +		label, action = "Вернуть в память", "wake"
 +	}
-+	args := append([]string{"display-menu", "-T", ""}, pos.args()...)
++	args := append([]string{"display-menu", "-T", title}, pos.args()...)
 +	for _, item := range []struct{ label, key, action string }{{label, "m", action}, {"↑", "u", "up"}, {"↓", "d", "down"}} {
 +		data, _ := json.Marshal(agentMenuAction{scope, target, item.action})
 +		args = append(args, item.label, item.key, "agent-menu:"+base64.StdEncoding.EncodeToString(data))
