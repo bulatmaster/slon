@@ -4,6 +4,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+import tempfile
 
 TABBY = Path.home() / '.local/share/agent-terminal/tabby/bin/tabby'
 
@@ -24,11 +25,21 @@ def main():
     if not overlay:
         subprocess.run([str(TABBY), 'hook', 'toggle-collapse-sidebar'], check=True)
         return
-    command = shlex.join([str(TABBY), 'render', 'sidebar-popup', '--session', session])
-    subprocess.run([
-        'tmux', 'display-popup', '-c', client, '-E', '-x', '0', '-y', '0',
-        '-w', str(width), '-h', '100%', command,
-    ], check=True)
+    cache = Path.home() / '.cache/agent-terminal'
+    cache.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='popup-key-', dir=cache) as temporary:
+        key_file = Path(temporary) / 'key'
+        command = shlex.join(['env', f'AGENT_POPUP_KEY_FILE={key_file}', str(TABBY),
+                              'render', 'sidebar-popup', '--session', session])
+        subprocess.run([
+            'tmux', 'display-popup', '-c', client, '-E', '-x', '0', '-y', '0',
+            '-w', str(width), '-h', '100%', command,
+        ], check=True)
+        if key_file.exists():
+            key = key_file.read_text().strip()
+            allowed = {f'User{i}' for i in [*range(8), *range(20, 40)]}
+            if key in allowed:
+                subprocess.run(['tmux', 'send-keys', '-K', '-c', client, key], check=True)
 
 
 if __name__ == '__main__':

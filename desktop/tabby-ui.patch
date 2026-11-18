@@ -1096,10 +1096,18 @@ index 0c9f8d7..4c26c24 100644
  
  	// Handle signals for graceful shutdown
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-index 34c0652..db4edde 100644
+index 34c0652..4104d15 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-@@ -22,6 +22,7 @@ import (
+@@ -11,6 +11,7 @@ import (
+ 	"net"
+ 	"os"
+ 	"os/signal"
++	"reflect"
+ 	"strings"
+ 	"sync"
+ 	"syscall"
+@@ -22,6 +23,7 @@ import (
  
  	"github.com/brendandebeasi/tabby/pkg/daemon"
  	"github.com/brendandebeasi/tabby/pkg/renderer"
@@ -1107,7 +1115,7 @@ index 34c0652..db4edde 100644
  	"github.com/brendandebeasi/tabby/pkg/textwidth"
  	"github.com/brendandebeasi/tabby/pkg/tmux"
  )
-@@ -41,6 +42,7 @@ var debugLog *log.Logger
+@@ -41,6 +43,7 @@ var debugLog *log.Logger
  // It connects to the daemon as "popup:{sessionID}", receives render frames,
  // and exits on Esc (which closes the tmux display-popup).
  type popupModel struct {
@@ -1115,7 +1123,28 @@ index 34c0652..db4edde 100644
  	conn      net.Conn
  	target    daemon.RenderTarget
  	clientID  string // derived from target.Key(); kept for log continuity
-@@ -119,7 +121,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -85,6 +88,15 @@ func connectCmd() tea.Cmd {
+ }
+ 
+ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
++	if key := shortcutKey(msg); key != "" && os.Getenv("AGENT_POPUP_KEY_FILE") != "" {
++		if err := os.WriteFile(os.Getenv("AGENT_POPUP_KEY_FILE"), []byte(key), 0600); err == nil {
++			if m.connected {
++				m.sendUnsubscribe()
++			}
++			return m, tea.Quit
++		}
++	}
++
+ 	switch msg := msg.(type) {
+ 	case connectedMsg:
+ 		m.conn = msg.conn
+@@ -115,11 +127,11 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		m.viewportOffset = msg.payload.ViewportOffset
+ 		m.sequenceNum = msg.payload.SequenceNum
+ 		m.sidebarBg = msg.payload.SidebarBg
+-		return m, nil
++		return m, tea.ClearScreen
  
  	case tea.KeyMsg:
  		switch msg.String() {
@@ -1124,26 +1153,79 @@ index 34c0652..db4edde 100644
  			if m.connected {
  				m.sendUnsubscribe()
  			}
-@@ -136,6 +138,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -136,6 +148,14 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		return m, nil
  
  	case tea.MouseMsg:
++		if msg.Action == tea.MouseActionMotion && msg.Button == tea.MouseButtonNone {
++			if m.hover.Valid && m.hover.Y == msg.Y {
++				return m, nil
++			}
++			m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
++			return m, tea.ClearScreen
++		}
 +		m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
  		if m.connected && msg.Action == tea.MouseActionPress {
  			// Tap anywhere on the big bottom close button dismisses the popup.
  			if msg.Y >= m.height-closeButtonHeight {
-@@ -295,8 +298,8 @@ func (m popupModel) View() string {
+@@ -243,8 +263,8 @@ func (m popupModel) View() string {
+ 	if !m.connected || m.content == "" {
+ 		// Even before the first render, paint the whole surface in the sidebar bg
+ 		// so no dark tmux-default flashes through.
+-		if m.sidebarBg != "" && m.width > 0 && m.height > 0 {
+-			blank := m.bgStyle().Render(strings.Repeat(" ", m.width))
++		if m.sidebarBg != "" && max0(m.width-1) > 0 && m.height > 0 {
++			blank := m.bgStyle().Render(strings.Repeat(" ", max0(m.width-1)))
+ 			rows := make([]string, m.height)
+ 			for i := range rows {
+ 				rows[i] = blank
+@@ -262,15 +282,15 @@ func (m popupModel) View() string {
+ 	// is the torn/duplicated bottom-of-popup corruption on the phone.
+ 	bgPad := func(s string) string {
+ 		lw := textwidth.Display(textwidth.StripANSI(s))
+-		if lw > m.width {
+-			return textwidth.Clamp(s, m.width)
++		if lw > max0(m.width-1) {
++			return textwidth.Clamp(s, max0(m.width-1))
+ 		}
+-		if lw < m.width {
+-			return s + bgStyle.Render(strings.Repeat(" ", m.width-lw))
++		if lw < max0(m.width-1) {
++			return s + bgStyle.Render(strings.Repeat(" ", max0(m.width-1)-lw))
+ 		}
+ 		return s
+ 	}
+-	blankRow := bgStyle.Render(strings.Repeat(" ", max0(m.width)))
++	blankRow := bgStyle.Render(strings.Repeat(" ", max0(max0(m.width-1))))
+ 
+ 	// Reserve the last closeButtonHeight rows for a big tap-to-close button
+ 	// (mobile-friendly: Esc is awkward on a phone). Content keeps the rows above
+@@ -295,8 +315,8 @@ func (m popupModel) View() string {
  	visible := lines[start:end]
  
  	out := make([]string, 0, m.height)
 -	for _, l := range visible {
 -		out = append(out, bgPad(l))
 +	for i, l := range visible {
-+		out = append(out, m.hover.Paint(bgPad(l), start+i, start, m.width, m.regions))
++		out = append(out, m.hover.Paint(bgPad(l), start+i, start, max0(m.width-1), m.regions))
  	}
  	// Fill any remaining content rows so the surface is fully painted.
  	for len(out) < visibleLines {
-@@ -487,7 +490,7 @@ func Run(args []string) int {
+@@ -337,11 +357,11 @@ func (m popupModel) closeButtonRows() string {
+ 	st := lipgloss.NewStyle().Bold(true).
+ 		Foreground(lipgloss.Color(whiteFg)).
+ 		Background(lipgloss.Color(grayBg))
+-	blank := st.Render(strings.Repeat(" ", max0(m.width)))
++	blank := st.Render(strings.Repeat(" ", max0(max0(m.width-1))))
+ 
+ 	label := "☰  Close" // hamburger, echoing the button that opened it
+ 	lw := textwidth.Cells(label)
+-	pad := m.width - lw
++	pad := max0(m.width-1) - lw
+ 	if pad < 0 {
+ 		pad = 0
+ 	}
+@@ -487,7 +507,7 @@ func Run(args []string) int {
  		sendMu: &sync.Mutex{},
  	}
  
@@ -1152,6 +1234,65 @@ index 34c0652..db4edde 100644
  	globalProgram = p
  
  	sigCh := make(chan os.Signal, 1)
+@@ -511,3 +531,31 @@ func Run(args []string) int {
+ 	resetTerminal()
+ 	return 0
+ }
++
++// Standard modified function keys survive tmux's popup input encoder.
++func shortcutKey(msg tea.Msg) string {
++	if key, ok := msg.(tea.KeyMsg); ok && key.String() == "f2" {
++		return "User4"
++	}
++	v := reflect.ValueOf(msg)
++	if !v.IsValid() || v.Type().Name() != "unknownCSISequenceMsg" {
++		return ""
++	}
++	return shortcutSequence(string(v.Bytes()))
++}
++func shortcutSequence(seq string) string {
++	for _, group := range []struct{ mod, base, count int }{{5, 0, 8}, {4, 20, 10}, {7, 30, 10}} {
++		for i := 0; i < group.count; i++ {
++			expected := ""
++			if i < 4 {
++				expected = fmt.Sprintf("\x1b[1;%d%c", group.mod, "PQRS"[i])
++			} else {
++				expected = fmt.Sprintf("\x1b[%d;%d~", []int{15, 17, 18, 19, 20, 21}[i-4], group.mod)
++			}
++			if seq == expected {
++				return fmt.Sprintf("User%d", group.base+i)
++			}
++		}
++	}
++	return ""
++}
+diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
+index 15de767..65e0356 100644
+--- a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
++++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
+@@ -141,3 +141,22 @@ func TestViewClampsPinnedContent(t *testing.T) {
+ 		}
+ 	}
+ }
++
++func TestPopupNavigationSequences(t *testing.T) {
++	for seq, want := range map[string]string{"\x1b[1;5P": "User0", "\x1b[1;5Q": "User1", "\x1b[19;5~": "User7", "\x1b[1;4P": "User20", "\x1b[21;7~": "User39"} {
++		if got := shortcutSequence(seq); got != want {
++			t.Errorf("%q: %s != %s", seq, got, want)
++		}
++	}
++	if shortcutSequence("\x1b[A") != "" {
++		t.Fatal("ordinary arrow intercepted")
++	}
++}
++func TestPopupLeavesAutowrapMargin(t *testing.T) {
++	m := popupModel{width: 42, height: 20, connected: true, content: strings.Repeat("x", 70) + "\n〔1〕 _environment", sidebarBg: "#232629"}
++	for _, line := range strings.Split(m.View(), "\n") {
++		if textwidth.Display(textwidth.StripANSI(line)) >= m.width {
++			t.Fatal("popup touches autowrap column")
++		}
++	}
++}
 diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go
 index a5653da..b58a186 100644
 --- a/pkg/colors/themes.go
