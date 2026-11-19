@@ -23,6 +23,15 @@ class DictationDraft {
     // Android may retract most of a partial transcript, including in the
     // automatic final result. Never let that delete already displayed words.
     words = words.trim();
+    // Android starts each recognition segment as a new sentence. Only
+    // normalize common continuation words, preserving names and acronyms.
+    if (prefix.trim().isNotEmpty &&
+        !RegExp(r'[.!?…]$').hasMatch(prefix.trimRight())) {
+      words = words.replaceFirstMapped(
+        RegExp(r'^(Но|И|А|Чтобы|Потому|Если|То|Что|Как|Когда|Или)(?=\s|$)'),
+        (m) => m[0]!.toLowerCase(),
+      );
+    }
     final wordCount = words.split(RegExp(r'\s+')).length;
     if (wordCount < _wordCount) return null;
     _wordCount = wordCount;
@@ -78,7 +87,11 @@ class VoiceDictation extends ChangeNotifier {
     recognizing = true;
     listening = false;
     _finalTimer?.cancel();
-    _finalTimer = Timer(const Duration(seconds: 8), finishRecognition);
+    _finalTimer = Timer(const Duration(seconds: 20), () {
+      onMessage('Служба распознавания не прислала конец фразы. '
+          'Показанный текст сохранён.');
+      finishRecognition();
+    });
     emit();
   }
 
@@ -113,7 +126,7 @@ class VoiceDictation extends ChangeNotifier {
     try {
       final ready = await speech.initialize(
         options: [SpeechToText.androidNoBluetooth],
-        finalTimeout: const Duration(seconds: 8),
+        finalTimeout: const Duration(seconds: 20),
         onStatus: (status) {
           if (_disposed || !busy) return;
           if (status == SpeechToText.listeningStatus) {
@@ -159,7 +172,7 @@ class VoiceDictation extends ChangeNotifier {
           listenFor: const Duration(minutes: 2),
           pauseFor: const Duration(seconds: 6),
           partialResults: true,
-          autoPunctuation: true,
+          autoPunctuation: false,
           listenMode: ListenMode.dictation,
           cancelOnError: true,
         ),

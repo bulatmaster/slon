@@ -40,6 +40,24 @@ class FakeSpeech implements SpeechToText {
 }
 
 void main() {
+  testWidgets('Stop accepts a final result delayed beyond eight seconds', (
+    tester,
+  ) async {
+    final text = TextEditingController();
+    final speech = FakeSpeech();
+    final voice = VoiceDictation(text, onMessage: (_) {}, recognizer: speech);
+    await voice.toggle();
+    speech.words('Начало');
+    await voice.toggle();
+    await tester.pump(const Duration(seconds: 10));
+    expect(voice.recognizing, isTrue);
+    speech.words('Начало и конец', finalResult: true);
+    expect(text.text, 'Начало и конец');
+    expect(voice.busy, isFalse);
+    voice.dispose();
+    text.dispose();
+  });
+
   testWidgets(
     'System finals restart recognition and accumulate segments until Stop',
     (tester) async {
@@ -51,8 +69,8 @@ void main() {
       expect(voice.busy, isTrue);
       await tester.pump(const Duration(milliseconds: 400));
       expect(speech.listens, 2);
-      speech.words('вторая фраза', finalResult: true);
-      expect(text.text, 'Первая фраза вторая фраза');
+      speech.words('Но вторая фраза', finalResult: true);
+      expect(text.text, 'Первая фраза но вторая фраза');
       await voice.toggle(); // Stop during the gap before the next segment.
       await tester.pump(const Duration(seconds: 1));
       expect(speech.listens, 2);
