@@ -84,6 +84,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final collapsed = <String>{};
   String query = '';
   double fontSize = 12;
+  bool shiftPressed = false;
   @override
   void initState() {
     super.initState();
@@ -473,7 +474,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     composer.clear();
   }
 
-  Widget keyButton(String label, String data) => Padding(
+  void quickKey(String data, String? shifted) {
+    connection.key(shiftPressed ? (shifted ?? data) : data);
+    if (shiftPressed) setState(() => shiftPressed = false);
+  }
+
+  Widget keyButton(String label, String data, {String? shifted}) => Padding(
     padding: const EdgeInsets.only(right: 5),
     child: OutlinedButton(
       style: OutlinedButton.styleFrom(
@@ -482,7 +488,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         side: const BorderSide(color: Color(0xff393e3a)),
         foregroundColor: Colors.white70,
       ),
-      onPressed: connection.connected ? () => connection.key(data) : null,
+      onPressed: connection.connected ? () => quickKey(data, shifted) : null,
       child: Text(label),
     ),
   );
@@ -651,12 +657,29 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   child: Row(
                     children: [
                       keyButton('Esc', '\x1b'),
-                      keyButton('Tab', '\t'),
-                      keyButton('↑', '\x1b[A'),
-                      keyButton('↓', '\x1b[B'),
-                      keyButton('←', '\x1b[D'),
-                      keyButton('→', '\x1b[C'),
-                      keyButton('Enter', '\r'),
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            minimumSize: const Size(42, 35),
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            backgroundColor: shiftPressed ? green : null,
+                            foregroundColor: shiftPressed
+                                ? background
+                                : Colors.white70,
+                          ),
+                          onPressed: () =>
+                              setState(() => shiftPressed = !shiftPressed),
+                          child: Text(shiftPressed ? 'Shift ✓' : 'Shift'),
+                        ),
+                      ),
+                      keyButton('Tab', '\t', shifted: '\x1b[Z'),
+                      keyButton('/', '/', shifted: '?'),
+                      keyButton('↑', '\x1b[A', shifted: '\x1b[1;2A'),
+                      keyButton('↓', '\x1b[B', shifted: '\x1b[1;2B'),
+                      keyButton('←', '\x1b[D', shifted: '\x1b[1;2D'),
+                      keyButton('→', '\x1b[C', shifted: '\x1b[1;2C'),
+                      keyButton('Enter', '\r', shifted: '\x1b[13;2u'),
                       keyButton('Ctrl C', '\x03'),
                       IconButton(
                         tooltip: 'Уменьшить шрифт',
