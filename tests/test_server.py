@@ -50,6 +50,8 @@ class ServerTest(unittest.TestCase):
             if args[0] == 'systemctl':
                 return subprocess.CompletedProcess(args, 0, 'WAYLAND_DISPLAY=wayland-0', '')
             if args[0] == 'wl-copy':
+                self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+                self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)
                 copied.append(kwargs['input'])
                 return subprocess.CompletedProcess(args, 0, b'', b'')
             return original_run(args, **kwargs)

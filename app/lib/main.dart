@@ -42,14 +42,16 @@ class SlonApp extends StatelessWidget {
 }
 
 class Workspace extends StatefulWidget {
-  const Workspace({super.key});
+  const Workspace({super.key, this.connection});
+  final SlonConnection? connection;
   @override
   State<Workspace> createState() => _WorkspaceState();
 }
 
 class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
-  final connection = SlonConnection();
+  late final connection = widget.connection ?? SlonConnection();
   final scaffold = GlobalKey<ScaffoldState>();
+  final terminalView = GlobalKey<TerminalViewState>();
   final composer = TextEditingController(), search = TextEditingController();
   late final VoiceDictation voice;
   Future<void> draftWrites = Future<void>.value();
@@ -603,6 +605,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           : .18,
                       child: TerminalView(
                         connection.terminal,
+                        key: terminalView,
+                        keyboardType: TextInputType.text,
+                        onTapUp: (_, _) {
+                          if (connection.connected) {
+                            terminalView.currentState?.requestKeyboard();
+                          }
+                        },
                         onKeyEvent: (_, event) {
                           if (event is KeyDownEvent &&
                               HardwareKeyboard.instance.isControlPressed &&
@@ -721,6 +730,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      IconButton(
+                        tooltip: 'Открыть клавиатуру',
+                        onPressed: () =>
+                            terminalView.currentState?.requestKeyboard(),
+                        icon: const Icon(Icons.keyboard),
+                      ),
                       IconButton(
                         tooltip: 'Прикрепить изображение',
                         onPressed: attaching || voice.busy

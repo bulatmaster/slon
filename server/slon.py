@@ -148,7 +148,9 @@ def image_upload(request, stream):
         if key in ('WAYLAND_DISPLAY', 'DISPLAY'):
             env[key] = value
     result = subprocess.run(['wl-copy', '--type', 'image/png'], input=data,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            # wl-copy forks a long-lived clipboard owner. A PIPE inherited by
+                            # that child makes communicate() wait until the clipboard changes.
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                             env=env, timeout=10)
     if result.returncode:
         raise ValueError('Не удалось поместить изображение в буфер ноутбука')
