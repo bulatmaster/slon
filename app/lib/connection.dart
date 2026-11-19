@@ -16,9 +16,12 @@ class SlonConnection extends ChangeNotifier {
   List<Map<String, dynamic>> windows = [];
   final terminal = Terminal(maxLines: 10000);
   SSHClient? _host, _jump;
-  SSHSession? _shell;
+  SSHSession? _shell, _watch;
   Timer? _poll;
-  bool busy = false, connected = false, _polling = false;
+  bool busy = false, connected = false, controlling = false, _polling = false;
+  bool takingControl = false;
+  String activeDevice = 'unknown', route = '';
+  int _terminalGeneration = 0;
   String message = 'Твои сессии, где бы ты ни был', token = '';
   int _generation = 0;
   bool _disposed = false;
@@ -28,10 +31,10 @@ class SlonConnection extends ChangeNotifier {
 
   SlonConnection() {
     terminal.onOutput = (data) {
-      if (connected) _shell?.stdin.add(utf8.encode(data));
+      if (controlling) _shell?.stdin.add(utf8.encode(data));
     };
     terminal.onResize = (w, h, pw, ph) {
-      if (connected && w > 0 && h > 0) _shell?.resizeTerminal(w, h, pw, ph);
+      if (controlling && w > 0 && h > 0) _shell?.resizeTerminal(w, h, pw, ph);
     };
   }
 
@@ -107,72 +110,76 @@ class SlonConnection extends ChangeNotifier {
     try {
       final p = profile!;
       SSHSocket socket;
-      if ((p['jumpHost'] ?? '').toString().isNotEmpty) {
-        _jump = _client(
-          await step(
+      final localHost = (p['localHost'] ?? '192.168.0.100').toString();
+      if (localHost.isNotEmpty) {
+        SSHClient? local;
+        try {
+          message = 'Проверка локальной сети…';
+          emit();
+          final direct = await SSHSocket.connect(
+            localHost,
+            int.parse('${p['localPort'] ?? 2222}'),
+            timeout: const Duration(milliseconds: 1500),
+          );
+          if (_generation != generation) {
+            direct.close();
+            return;
+          }
+          local = _client(direct, p['user'], p['hostFingerprint']);
+          await local.authenticated.timeout(const Duration(seconds: 3));
+          if (_generation != generation) {
+            local.close();
+            return;
+          }
+          _host = local;
+          route = 'Локальная сеть';
+        } catch (_) {
+          local?.close();
+          if (_generation != generation) return;
+        }
+      }
+      if (_host == null) {
+        if ((p['jumpHost'] ?? '').toString().isNotEmpty) {
+          _jump = _client(
+            await step(
+              SSHSocket.connect(
+                p['jumpHost'],
+                int.parse('${p['jumpPort'] ?? 22}'),
+                timeout: const Duration(seconds: 12),
+              ),
+              'Соединение с сервером…',
+              closeIfCancelled: (s) => s.close(),
+            ),
+            p['jumpUser'],
+            p['jumpFingerprint'],
+          );
+          await step(_jump!.authenticated, 'Авторизация на сервере…');
+          socket = await step(
+            _jump!.forwardLocal(p['host'], int.parse('${p['port']}')),
+            'Открытие туннеля к ноутбуку…',
+            closeIfCancelled: (s) => s.close(),
+          );
+        } else {
+          socket = await step(
             SSHSocket.connect(
-              p['jumpHost'],
-              int.parse('${p['jumpPort'] ?? 22}'),
+              p['host'],
+              int.parse('${p['port']}'),
               timeout: const Duration(seconds: 12),
             ),
-            'Соединение с сервером…',
+            'Соединение с ноутбуком…',
             closeIfCancelled: (s) => s.close(),
-          ),
-          p['jumpUser'],
-          p['jumpFingerprint'],
-        );
-        await step(_jump!.authenticated, 'Авторизация на сервере…');
-        socket = await step(
-          _jump!.forwardLocal(p['host'], int.parse('${p['port']}')),
-          'Открытие туннеля к ноутбуку…',
-          closeIfCancelled: (s) => s.close(),
-        );
-      } else {
-        socket = await step(
-          SSHSocket.connect(
-            p['host'],
-            int.parse('${p['port']}'),
-            timeout: const Duration(seconds: 12),
-          ),
-          'Соединение с ноутбуком…',
-          closeIfCancelled: (s) => s.close(),
-        );
+          );
+        }
+        _host = _client(socket, p['user'], p['hostFingerprint']);
+        await step(_host!.authenticated, 'Авторизация на ноутбуке…');
+        route = (p['jumpHost'] ?? '').toString().isNotEmpty
+            ? 'Через сервер'
+            : 'Прямой SSH';
       }
-      _host = _client(socket, p['user'], p['hostFingerprint']);
-      await step(_host!.authenticated, 'Авторизация на ноутбуке…');
       await step(refresh(), 'Загрузка вкладок…');
-      final random = Random.secure();
-      token = List.generate(
-        24,
-        (_) => random.nextInt(16).toRadixString(16),
-      ).join();
-      terminal.write('\x1b[2J\x1b[H');
-      _shell = await step(
-        _host!.execute(
-          'terminal $token',
-          pty: SSHPtyConfig(
-            type: 'xterm-256color',
-            width: max(20, terminal.viewWidth),
-            height: max(6, terminal.viewHeight),
-          ),
-        ),
-        'Открытие терминала…',
-        closeIfCancelled: (s) => s?.close(),
-      );
       connected = true;
-      message = 'Подключено';
-      _shell!.stdout
-          .cast<List<int>>()
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .listen(terminal.write, onError: (_) => _lost(generation));
-      _shell!.stderr
-          .cast<List<int>>()
-          .transform(const Utf8Decoder(allowMalformed: true))
-          .listen(terminal.write);
-      _shell!.done.then(
-        (_) => _lost(generation),
-        onError: (Object _) => _lost(generation),
-      );
+      await step(startWatch(generation), 'Канал состояния устройств…');
+      await step(takeControl(), 'Открытие терминала…');
       _poll = Timer.periodic(const Duration(seconds: 2), (_) async {
         if (_polling || !connected) return;
         _polling = true;
@@ -195,6 +202,115 @@ class SlonConnection extends ChangeNotifier {
     } finally {
       if (_generation == generation) {
         busy = false;
+        emit();
+      }
+    }
+  }
+
+  Future<void> startWatch(int generation) async {
+    final watch = await _host!
+        .execute('watch')
+        .timeout(const Duration(seconds: 8));
+    if (generation != _generation) {
+      watch.close();
+      return;
+    }
+    _watch = watch;
+    watch.stdout
+        .cast<List<int>>()
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())
+        .listen((line) {
+          if (generation != _generation) return;
+          try {
+            final state = jsonDecode(line);
+            activeDevice = state['device'] ?? 'unknown';
+            if (!controlling) {
+              message = activeDevice == 'desktop'
+                  ? 'Управление на компьютере. Вкладки доступны.'
+                  : 'Управление на другом устройстве.';
+            }
+            emit();
+          } catch (_) {}
+        }, onError: (_) => _lost(generation));
+    watch.stderr.drain<void>();
+    watch.done.then(
+      (_) => _lost(generation),
+      onError: (Object _) => _lost(generation),
+    );
+  }
+
+  Future<void> takeControl() async {
+    if (!connected || takingControl || _host == null) return;
+    takingControl = true;
+    final generation = _generation;
+    final terminalGeneration = ++_terminalGeneration;
+    _shell?.close();
+    controlling = false;
+    message = 'Переключаю управление на телефон…';
+    emit();
+    try {
+      token = List.generate(
+        24,
+        (_) => Random.secure().nextInt(16).toRadixString(16),
+      ).join();
+      final shell = await _host!
+          .execute(
+            'terminal $token',
+            pty: SSHPtyConfig(
+              type: 'xterm-256color',
+              width: max(20, terminal.viewWidth),
+              height: max(6, terminal.viewHeight),
+            ),
+          )
+          .then((session) {
+            if (generation != _generation ||
+                terminalGeneration != _terminalGeneration) {
+              session.close();
+              throw StateError('Переключение отменено');
+            }
+            return session;
+          })
+          .timeout(const Duration(seconds: 10));
+      if (generation != _generation ||
+          terminalGeneration != _terminalGeneration) {
+        shell.close();
+        return;
+      }
+      _shell = shell;
+      terminal.write('\x1b[2J\x1b[H');
+      controlling = true;
+      message = 'Подключено · $route';
+      void ended() {
+        if (generation != _generation ||
+            terminalGeneration != _terminalGeneration) {
+          return;
+        }
+        controlling = false;
+        _shell = null;
+        message = 'Управление передано другому устройству. Вкладки доступны.';
+        emit();
+      }
+
+      shell.stdout
+          .cast<List<int>>()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(terminal.write, onError: (_) => ended());
+      shell.stderr
+          .cast<List<int>>()
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .listen(terminal.write);
+      shell.done.then((_) => ended(), onError: (Object _) => ended());
+    } catch (_) {
+      if (generation == _generation &&
+          terminalGeneration == _terminalGeneration) {
+        _terminalGeneration++;
+        controlling = false;
+      }
+      rethrow;
+    } finally {
+      if (generation == _generation) {
+        takingControl = false;
         emit();
       }
     }
@@ -228,7 +344,9 @@ class SlonConnection extends ChangeNotifier {
   }
 
   Future<void> refresh() async {
+    final generation = _generation;
     final result = await command('list');
+    if (generation != _generation) return;
     windows = (result['windows'] as List)
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
@@ -238,13 +356,20 @@ class SlonConnection extends ChangeNotifier {
   Map<String, dynamic>? get current =>
       windows.where((w) => w['active'] == true).firstOrNull;
   Future<void> act(String action, {String? id, String? name}) async {
+    if (!controlling) await takeControl();
+    // execute() confirms SSH channel creation before tmux publishes its owner.
+    for (var attempt = 0; attempt < 20; attempt++) {
+      final state = await command('list');
+      if (state['owner'] == token) break;
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+    }
     await command(action, id: id ?? current?['id'], name: name);
     await refresh();
   }
 
   Future<void> attachImage(Uint8List bytes, String id) async {
     final host = _host;
-    if (!connected || host == null) throw StateError('Сначала подключись');
+    if (!controlling || host == null) throw StateError('Сначала подключись');
     final metadata = base64Url.encode(
       utf8.encode(jsonEncode({'token': token, 'id': id, 'size': bytes.length})),
     );
@@ -268,18 +393,23 @@ class SlonConnection extends ChangeNotifier {
   }
 
   void send(String text) {
-    if (!connected) return;
+    if (!controlling) return;
     terminal.paste(text);
     terminal.keyInput(TerminalKey.enter);
   }
 
   void key(String value) {
-    if (connected) _shell?.stdin.add(utf8.encode(value));
+    if (controlling) _shell?.stdin.add(utf8.encode(value));
   }
 
   void disconnect({bool notify = true}) {
     _generation++;
     busy = false;
+    takingControl = false;
+    controlling = false;
+    _terminalGeneration++;
+    _watch?.close();
+    _watch = null;
     _poll?.cancel();
     _poll = null;
     _shell?.close();

@@ -3,4 +3,7 @@ set -euo pipefail
 export TABBY_CONFIG_DIR="$HOME/.config/agent-terminal/tabby"
 export TABBY_RUNTIME_PREFIX=agent-terminal-
 export TABBY_STATE_DIR="$HOME/.local/state/agent-terminal/tabby"
-exec tmux -L agent-terminal -f "$HOME/.config/agent-terminal/tmux.conf" new-session -A -s projects -c "$PWD"
+if ! tmux -L agent-terminal has-session -t '=projects' 2>/dev/null; then
+    tmux -L agent-terminal -f "$HOME/.config/agent-terminal/tmux.conf" new-session -d -s projects -c "$PWD"
+fi
+exec python3 "$HOME/Projects/_environment/slon/server/slon.py" desktop

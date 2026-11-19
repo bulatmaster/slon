@@ -162,7 +162,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void changed() {
-    if (!connection.connected && voice.busy) voice.cancel();
+    if (!connection.controlling && voice.busy) voice.cancel();
     if (mounted) setState(() {});
   }
 
@@ -503,7 +503,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Future<void> attachImage({bool clipboard = false}) async {
     final id = connection.current?['id'] as String?;
-    if (attaching || voice.busy || !connection.connected || id == null) return;
+    if (attaching || voice.busy || !connection.controlling || id == null) {
+      return;
+    }
     setState(() => attaching = true);
     try {
       pickingImage = !clipboard;
@@ -514,7 +516,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         if (clipboard) {
           final text = await Clipboard.getData(Clipboard.kTextPlain);
           if (text?.text?.isNotEmpty == true &&
-              connection.connected &&
+              connection.controlling &&
               connection.current?['id'] == id) {
             connection.terminal.paste(text!.text!);
           }
@@ -534,7 +536,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void insertDictation() {
-    if (composer.text.isEmpty || !connection.connected || voice.busy) return;
+    if (composer.text.isEmpty || !connection.controlling || voice.busy) return;
     connection.terminal.paste(composer.text);
     composer.clear();
   }
@@ -553,7 +555,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         side: const BorderSide(color: Color(0xff393e3a)),
         foregroundColor: Colors.white70,
       ),
-      onPressed: connection.connected ? () => quickKey(data, shifted) : null,
+      onPressed: connection.controlling ? () => quickKey(data, shifted) : null,
       child: Text(label),
     ),
   );
@@ -607,7 +609,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 children: [
                   Positioned.fill(
                     child: Opacity(
-                      opacity: connection.connected
+                      opacity: connection.controlling
                           ? (active?['sleeping'] == true ? .4 : 1)
                           : .18,
                       child: TerminalView(
@@ -640,7 +642,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           return KeyEventResult.ignored;
                         },
                         hardwareKeyboardOnly: false,
-                        readOnly: !connection.connected,
+                        readOnly: !connection.controlling,
                         textStyle: TerminalStyle(
                           fontSize: fontSize,
                           fontFamily: 'monospace',
@@ -653,7 +655,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       ),
                     ),
                   ),
-                  if (!connection.connected)
+                  if (!connection.controlling)
                     Center(
                       child: SingleChildScrollView(
                         child: Padding(
@@ -680,9 +682,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                 ),
                               ),
                               const SizedBox(height: 22),
-                              const Text(
-                                'Твои агенты. Всегда рядом.',
-                                style: TextStyle(
+                              Text(
+                                connection.connected
+                                    ? 'Управление на другом устройстве'
+                                    : 'Твои агенты. Всегда рядом.',
+                                style: const TextStyle(
                                   fontSize: 22,
                                   fontWeight: FontWeight.w600,
                                 ),
@@ -701,8 +705,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                               ),
                               const SizedBox(height: 26),
                               FilledButton.icon(
-                                onPressed: connection.busy
+                                onPressed:
+                                    connection.busy || connection.takingControl
                                     ? () => connection.disconnect()
+                                    : connection.connected
+                                    ? () async {
+                                        try {
+                                          await connection.takeControl();
+                                        } catch (e) {
+                                          if (mounted) notice('$e');
+                                        }
+                                      }
                                     : connection.profile == null
                                     ? settings
                                     : connection.connect,
@@ -718,8 +731,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                 label: Text(
                                   connection.profile == null
                                       ? 'Настроить SSH'
-                                      : connection.busy
+                                      : connection.busy ||
+                                            connection.takingControl
                                       ? 'Отменить подключение'
+                                      : connection.connected
+                                      ? 'Вернуть управление сюда'
                                       : 'Подключиться',
                                 ),
                               ),
@@ -740,7 +756,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 ],
               ),
             ),
-            if (connection.connected) ...[
+            if (connection.controlling) ...[
               Container(
                 color: background,
                 padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
@@ -915,6 +931,8 @@ class ConnectionSettings extends StatefulWidget {
 class _ConnectionSettingsState extends State<ConnectionSettings> {
   final fields = <String, TextEditingController>{};
   final labels = const {
+    'localHost': 'Локальный адрес ноутбука (пусто — только сервер)',
+    'localPort': 'Локальный порт SLON',
     'host': 'Адрес ноутбука (из сервера-посредника)',
     'port': 'Порт ноутбука',
     'user': 'Пользователь ноутбука',
@@ -931,7 +949,13 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     for (final key in labels.keys) {
       fields[key] = TextEditingController(
         text:
-            '${widget.initial?[key] ?? (key == 'port' || key == 'jumpPort' ? 22 : '')}',
+            '${widget.initial?[key] ?? (key == 'localHost'
+                    ? '192.168.0.100'
+                    : key == 'localPort'
+                    ? 2222
+                    : key == 'port' || key == 'jumpPort'
+                    ? 22
+                    : '')}',
       );
     }
   }

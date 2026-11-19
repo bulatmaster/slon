@@ -7,12 +7,45 @@ import 'package:xterm/xterm.dart';
 class ConnectedTerminal extends SlonConnection {
   ConnectedTerminal() {
     connected = true;
+    controlling = true;
   }
   @override
   Future<void> load() async {}
 }
 
 void main() {
+  testWidgets('Losing terminal control retains sidebar and takeover action', (
+    tester,
+  ) async {
+    final connection = ConnectedTerminal();
+    connection.profile = {};
+    connection.windows = [
+      {
+        'id': '@1',
+        'title': 'Test agent',
+        'group': 'Test project',
+        'path': '/test',
+        'active': true,
+        'bell': false,
+        'sleeping': false,
+      },
+    ];
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    connection.controlling = false;
+    connection.emit();
+    await tester.pump();
+    expect(find.text('Вернуть управление сюда'), findsOneWidget);
+    expect(find.byTooltip('Открыть клавиатуру'), findsNothing);
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    expect(find.text('Test agent'), findsWidgets);
+    expect(find.byType(Drawer), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Keyboard button opens terminal IME; no separate composer', (
     tester,
   ) async {

@@ -14,4 +14,4 @@ if [[ -n ${TMUX:-} ]]; then
     echo 'Ты уже внутри другого tmux. Сначала отключись от него: Ctrl+B, затем D; потом запусти скрипт снова.' >&2
     exit 1
 fi
-exec tmux -L agent-terminal attach-session -t '=projects'
+exec python3 "$HOME/Projects/_environment/slon/server/slon.py" desktop

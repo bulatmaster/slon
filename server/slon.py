@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
 """SLON's restricted SSH endpoint. No network listener and no shell RPC."""
 import base64
+import fcntl
+import select
+import termios
+import tty as tty_module
+import uuid
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -32,6 +38,95 @@ def option(key, value=None):
     if value is None:
         return tmux('show-options', '-qv', '-t', SESSION, key)
     return tmux('set-option', '-t', SESSION, key, value)
+
+
+@contextmanager
+def control_lock():
+    directory = Path.home() / '.cache/slon/control'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = re.sub(r'[^a-zA-Z0-9_-]', '_', SOCKET + '-' + SESSION)
+    with (directory / (name + '.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def control_state():
+    owner = option('@slon_owner')
+    device = option('@slon_device') or ('mobile' if owner else 'desktop')
+    return dict(owner=owner, device=device, time=time.time())
+
+
+def watch():
+    # Independent control channel: never claims ownership or attaches a PTY.
+    while True:
+        print(json.dumps(control_state()), flush=True)
+        time.sleep(.4)
+
+
+def restore_layout():
+    saved = json.loads(option('@slon_zoom') or '{}')
+    for wid, zoom in saved.items():
+        try:
+            if tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}') != zoom:
+                tmux('resize-pane', '-Z', '-t', wid)
+        except RuntimeError:
+            pass
+    option('@slon_zoom', '{}')
+    restore_sidebar_width()
+
+
+def claim_desktop(token):
+    with control_lock():
+        option('@slon_owner', token)
+        option('@slon_device', 'desktop')
+        mobile_tty = option('@slon_tty')
+        if mobile_tty:
+            try:
+                tmux('detach-client', '-t', mobile_tty)
+            except RuntimeError:
+                pass
+        option('@slon_tty', '')
+        restore_layout()
+
+
+def desktop():
+    """Keep Alacritty open after mobile takeover; reclaim only on explicit Enter."""
+    token = 'desktop-' + uuid.uuid4().hex
+    while True:
+        claim_desktop(token)
+        with control_lock():
+            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION]) if option('@slon_owner') == token else None
+        if child:
+            child.wait()
+        if option('@slon_owner') == token:
+            option('@slon_owner', '')
+            option('@slon_device', 'idle')
+            return child.returncode if child else 0
+        previous = None
+        settings = termios.tcgetattr(0)
+        try:
+            tty_module.setcbreak(0)
+            while True:
+                state = control_state()
+                rows = windows()
+                summary = [(r['group'], r['title']) for r in rows]
+                current = (state['device'], summary)
+                if current != previous:
+                    print('\033[2J\033[H\033[90mSLON · Управление на другом устройстве\n'
+                          'Enter — вернуть управление сюда · Q — закрыть окно\n')
+                    for group, title in summary:
+                        print(f'  {group} / {title}')
+                    print('\033[0m', end='', flush=True)
+                    previous = current
+                ready, _, _ = select.select([0], [], [], .4)
+                if ready:
+                    key = os.read(0, 1)
+                    if key in (b'\r', b'\n'):
+                        break
+                    if not key or key in (b'q', b'Q', b'\x03'):
+                        return 0
+        finally:
+            termios.tcsetattr(0, termios.TCSADRAIN, settings)
 
 
 def windows():
@@ -80,10 +175,17 @@ def require_owner(token):
 
 
 def api(request):
+    if request.get('action', 'list') == 'list':
+        return _api(request)
+    with control_lock():
+        return _api(request)
+
+
+def _api(request):
     action = request.get('action', 'list')
     rows = windows()
     if action == 'list':
-        return dict(windows=rows, owner=option('@slon_owner'), version=1)
+        return dict(windows=rows, **control_state(), version=2)
     require_owner(request.get('token'))
     row = next((r for r in rows if r['id'] == request.get('id')), None)
     if action not in ('new',) and row is None:
@@ -154,8 +256,9 @@ def image_upload(request, stream):
                             env=env, timeout=10)
     if result.returncode:
         raise ValueError('Не удалось поместить изображение в буфер ноутбука')
-    require_owner(request.get('token'))
-    tmux('send-keys', '-t', row['pane'], 'C-v')
+    with control_lock():
+        require_owner(request.get('token'))
+        tmux('send-keys', '-t', row['pane'], 'C-v')
     return dict(ok=True)
 
 
@@ -187,11 +290,13 @@ def terminal(token):
         raise ValueError('Некорректный идентификатор устройства')
     tty = os.ttyname(0)
     # A second mobile client inherits the original zoom state for eventual restoration.
-    if not option('@slon_owner'):
-        option('@slon_zoom', '{}')
-        save_sidebar_width()
-    option('@slon_owner', token)
-    option('@slon_tty', tty)
+    with control_lock():
+        if option('@slon_device') != 'mobile':
+            option('@slon_zoom', '{}')
+            save_sidebar_width()
+        option('@slon_owner', token)
+        option('@slon_device', 'mobile')
+        option('@slon_tty', tty)
     stopped = threading.Event()
     child = None
 
@@ -200,15 +305,16 @@ def terminal(token):
         time.sleep(.8)
         while not stopped.is_set():
             try:
-                if option('@slon_owner') != token:
-                    return
-                clients = tmux('list-clients', '-t', '=' + SESSION, '-F', '#{client_tty}').splitlines()
-                if tty in clients and any(c != tty for c in clients):
-                    tmux('detach-client', '-t', tty)
-                    return
-                current = next((r for r in windows() if r['active']), None)
-                if current:
-                    prepare_window(current)
+                with control_lock():
+                    if option('@slon_owner') != token:
+                        return
+                    clients = tmux('list-clients', '-t', '=' + SESSION, '-F', '#{client_tty}').splitlines()
+                    if tty in clients and any(c != tty for c in clients):
+                        tmux('detach-client', '-t', tty)
+                        return
+                    current = next((r for r in windows() if r['active']), None)
+                    if current:
+                        prepare_window(current)
             except (RuntimeError, ValueError):
                 pass
             stopped.wait(.4)
@@ -220,10 +326,13 @@ def terminal(token):
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, stop)
     try:
-        current = next((r for r in windows() if r['active']), None)
-        if current:
-            prepare_window(current)
-        child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION])
+        with control_lock():
+            if option('@slon_owner') != token:
+                return
+            current = next((r for r in windows() if r['active']), None)
+            if current:
+                prepare_window(current)
+            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION])
         thread = threading.Thread(target=monitor, daemon=True)
         thread.start()
         child.wait()
@@ -231,24 +340,22 @@ def terminal(token):
         stopped.set()
         if 'thread' in locals():
             thread.join(timeout=6)
-        if option('@slon_owner') == token:
-            saved = json.loads(option('@slon_zoom') or '{}')
-            option('@slon_owner', '')
-            option('@slon_tty', '')
-            for wid, zoom in saved.items():
-                try:
-                    if tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}') != zoom:
-                        tmux('resize-pane', '-Z', '-t', wid)
-                except RuntimeError:
-                    pass
-            option('@slon_zoom', '{}')
-            restore_sidebar_width()
+        with control_lock():
+            if option('@slon_owner') == token:
+                option('@slon_owner', '')
+                option('@slon_tty', '')
+                option('@slon_device', 'desktop')
+                restore_layout()
 
 
 def main():
     # authorized_keys uses a forced command, so arbitrary SSH commands cannot run.
     args = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', '')) or sys.argv[1:]
-    if len(args) == 2 and args[0] == 'terminal':
+    if args == ['watch']:
+        watch()
+    elif args == ['desktop'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
+        desktop()
+    elif len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
     elif len(args) == 2 and args[0] in ('api', 'image') and len(args[1]) < 10000:
         try:

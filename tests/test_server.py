@@ -152,6 +152,53 @@ class ServerTest(unittest.TestCase):
                 process.wait()
             os.close(master)
 
+    def test_persistent_desktop_and_independent_watch_survive_handoffs(self):
+        server.option('@slon_owner', '')
+        env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
+        env.pop('SSH_ORIGINAL_COMMAND', None)
+        script = str(Path(__file__).parents[1] / 'server/slon.py')
+        fds, processes = [], []
+        def launch(args):
+            master, slave = pty.openpty()
+            fds.extend([master, slave])
+            process = subprocess.Popen(['python3', script, *args], stdin=slave,
+                stdout=slave, stderr=slave, env=env, start_new_session=True)
+            processes.append(process)
+            return process, master
+        def until(predicate):
+            deadline = time.monotonic() + 6
+            while time.monotonic() < deadline:
+                if predicate(): return
+                time.sleep(.05)
+            self.fail('Timed out waiting for ownership transition')
+        watch = subprocess.Popen(['python3', script, 'watch'], stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, env=env)
+        processes.append(watch)
+        try:
+            desktop, keyboard = launch(['desktop'])
+            until(lambda: server.option('@slon_device') == 'desktop' and bool(server.tmux('list-clients')))
+            mobile, _ = launch(['terminal', 'test-mobile-owner-handoff'])
+            until(lambda: server.option('@slon_owner') == 'test-mobile-owner-handoff')
+            until(lambda: len(server.tmux('list-clients').splitlines()) == 1)
+            self.assertIsNone(desktop.poll())
+            self.assertIsNone(watch.poll())
+            time.sleep(.2)
+            os.write(keyboard, b'\n')
+            until(lambda: server.option('@slon_device') == 'desktop')
+            mobile.wait(timeout=6)
+            self.assertIsNone(desktop.poll())
+            self.assertIsNone(watch.poll())
+            self.assertTrue(server.windows())
+        finally:
+            for process in processes:
+                if process.poll() is None:
+                    process.terminate()
+                    try: process.wait(timeout=6)
+                    except subprocess.TimeoutExpired: process.kill(); process.wait()
+            for fd in fds: os.close(fd)
+            watch.stdout.close()
+            watch.stderr.close()
+
     def test_desktop_can_take_back_control(self):
         server.option('@slon_owner', '')
         env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
