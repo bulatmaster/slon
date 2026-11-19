@@ -13,8 +13,10 @@ class DictationDraft {
   }
   late final String prefix, suffix;
   late String lastText;
+  bool _finished = false;
+  void finish() => _finished = true;
   TextEditingValue? apply(String current, String words) {
-    if (current != lastText || words.isEmpty) return null;
+    if (_finished || current != lastText || words.trim().isEmpty) return null;
     final left = prefix.isNotEmpty && !RegExp(r'\s$').hasMatch(prefix)
         ? '$prefix '
         : prefix;
@@ -36,6 +38,7 @@ class VoiceDictation extends ChangeNotifier {
   final SpeechToText speech = SpeechToText();
   bool starting = false, listening = false, _disposed = false;
   int _epoch = 0;
+  DictationDraft? _draft;
   bool get busy => starting || listening;
   void emit() {
     if (!_disposed) notifyListeners();
@@ -44,9 +47,12 @@ class VoiceDictation extends ChangeNotifier {
   Future<void> toggle() async {
     if (starting) return;
     if (listening) {
-      await speech.stop();
+      // Freeze exactly what is visible before Android delivers its late final result.
+      _draft?.finish();
+      ++_epoch;
       listening = false;
       emit();
+      await speech.stop();
       return;
     }
     final epoch = ++_epoch;
@@ -92,6 +98,7 @@ class VoiceDictation extends ChangeNotifier {
           .where((l) => l.localeId.toLowerCase().startsWith('ru'))
           .firstOrNull;
       final draft = DictationDraft(text.value);
+      _draft = draft;
       listening = true;
       await speech.listen(
         listenOptions: SpeechListenOptions(
@@ -108,6 +115,7 @@ class VoiceDictation extends ChangeNotifier {
           final value = draft.apply(text.text, result.recognizedWords);
           if (value != null) text.value = value;
           if (result.finalResult) {
+            draft.finish();
             listening = false;
             emit();
           }
@@ -129,6 +137,7 @@ class VoiceDictation extends ChangeNotifier {
   }
 
   void cancel() {
+    _draft?.finish();
     ++_epoch;
     starting = false;
     listening = false;

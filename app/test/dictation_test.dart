@@ -36,4 +36,17 @@ void main() {
     final draft = DictationDraft(const TextEditingValue(text: 'Сохранить'));
     expect(draft.apply('Сохранить', ''), isNull);
   });
+  test('Stopping freezes the displayed transcript against late results', () {
+    final draft = DictationDraft(TextEditingValue.empty);
+    final value = draft.apply('', 'Сохрани весь надиктованный текст')!;
+    draft.finish();
+    expect(draft.apply(value.text, 'Сохрани'), isNull);
+    expect(draft.apply(value.text, 'Другой результат'), isNull);
+  });
+  test('Whitespace-only recognition does not erase a hypothesis', () {
+    final draft = DictationDraft(TextEditingValue.empty);
+    final value = draft.apply('', 'Сохрани текст')!;
+    expect(draft.apply(value.text, '   '), isNull);
+    expect(draft.lastText, value.text);
+  });
 }

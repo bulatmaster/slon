@@ -52,6 +52,35 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final scaffold = GlobalKey<ScaffoldState>();
   final composer = TextEditingController(), search = TextEditingController();
   late final VoiceDictation voice;
+  Future<void> draftWrites = Future<void>.value();
+  bool draftEdited = false;
+
+  void saveDraft() {
+    draftEdited = true;
+    final value = composer.text;
+    // Serialize writes so a slow earlier hypothesis cannot replace newer text.
+    draftWrites = draftWrites
+        .then(
+          (_) =>
+              SlonConnection.storage.write(key: 'composer-draft', value: value),
+        )
+        .catchError((Object _) {});
+  }
+
+  Future<void> restoreDraft() async {
+    try {
+      final saved = await SlonConnection.storage.read(key: 'composer-draft');
+      if (mounted && !draftEdited && saved != null) {
+        composer.value = TextEditingValue(
+          text: saved,
+          selection: TextSelection.collapsed(offset: saved.length),
+        );
+      }
+    } catch (_) {
+      // A storage failure must not prevent terminal access.
+    }
+  }
+
   final collapsed = <String>{};
   String query = '';
   double fontSize = 12;
@@ -59,6 +88,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    composer.addListener(saveDraft);
+    restoreDraft();
     voice = VoiceDictation(
       composer,
       onMessage: (message) {
@@ -91,6 +122,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     connection.dispose();
     voice.removeListener(voiceChanged);
     voice.dispose();
+    composer.removeListener(saveDraft);
     composer.dispose();
     search.dispose();
     super.dispose();
@@ -649,12 +681,23 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                         ),
                       ),
                     ),
-                    IconButton(
+                    const SizedBox(width: 8),
+                    IconButton.filledTonal(
+                      style: IconButton.styleFrom(
+                        minimumSize: const Size(56, 56),
+                        maximumSize: const Size(56, 56),
+                        backgroundColor: voice.busy
+                            ? green
+                            : const Color(0xff303431),
+                        foregroundColor: voice.busy
+                            ? background
+                            : Colors.white70,
+                      ),
+                      iconSize: 32,
                       tooltip: voice.listening
                           ? 'Остановить диктовку'
                           : 'Диктовка на русском',
                       onPressed: voice.starting ? null : voice.toggle,
-                      color: voice.busy ? green : Colors.white70,
                       icon: voice.starting
                           ? const SizedBox(
                               width: 20,
@@ -663,7 +706,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             )
                           : Icon(
                               voice.listening
-                                  ? Icons.stop_circle
+                                  ? Icons.stop_rounded
                                   : Icons.mic_none,
                             ),
                     ),
