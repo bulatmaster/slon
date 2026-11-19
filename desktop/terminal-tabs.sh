@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Attach to the desktop's existing tabs, including over SSH.
+set -euo pipefail
+if ! tmux -L agent-terminal has-session -t '=projects' 2>/dev/null; then
+    echo 'Сессия с вкладками не запущена. Сначала открой терминал «Проекты» на ноутбуке.' >&2
+    exit 1
+fi
+if [[ -n ${TMUX:-} ]]; then
+    current_socket=$(tmux display-message -p '#{socket_path}')
+    target_socket=$(tmux -L agent-terminal display-message -p '#{socket_path}')
+    if [[ "$current_socket" == "$target_socket" ]]; then
+        exec tmux -L agent-terminal switch-client -t '=projects'
+    fi
+    echo 'Ты уже внутри другого tmux. Сначала отключись от него: Ctrl+B, затем D; потом запусти скрипт снова.' >&2
+    exit 1
+fi
+exec tmux -L agent-terminal attach-session -t '=projects'
