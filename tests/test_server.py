@@ -56,6 +56,18 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(checked, ['1', '1'])
         self.assertEqual(server.tmux('display-message', '-p', '-t', self.first['id'], '#{window_zoomed_flag}'), '1')
 
+    def test_mobile_sidebar_width_is_not_kept_on_desktop(self):
+        server.tmux('set-option', '-g', '@tabby_sidebar_width', '38')
+        pane = server.tmux('split-window', '-d', '-h', '-l', '38', '-P', '-F', '#{pane_id}',
+                           'sleep 120 # render sidebar')
+        server.save_sidebar_width()
+        server.tmux('set-option', '-g', '@tabby_sidebar_width', '12')
+        server.tmux('resize-pane', '-t', pane, '-x', '12')
+        server.restore_sidebar_width()
+        self.assertEqual(server.tmux('show-options', '-gqv', '@tabby_sidebar_width'), '38')
+        self.assertEqual(server.tmux('display-message', '-p', '-t', pane, '#{pane_width}'), '38')
+        self.assertEqual(server.option('@slon_sidebar_width'), '')
+
     def test_wrong_owner_and_last_window(self):
         with self.assertRaises(ValueError):
             server.api(dict(action='close', token='other', id=self.first['id']))

@@ -124,6 +124,28 @@ def api(request):
     return dict(ok=True)
 
 
+def save_sidebar_width():
+    # Tabby's daemon can adopt phone-constrained widths as its global target.
+    # Keep the desktop preference across mobile-to-mobile takeovers as well.
+    width = tmux('show-options', '-gqv', '@tabby_sidebar_width')
+    option('@slon_sidebar_width', width)
+
+
+def restore_sidebar_width():
+    width = option('@slon_sidebar_width')
+    if width.isdigit() and int(width) > 0:
+        tmux('set-option', '-g', '@tabby_sidebar_width', width)
+        for line in tmux('list-panes', '-s', '-t', '=' + SESSION,
+                         '-F', '#{pane_id}|#{pane_start_command}').splitlines():
+            pane, _, command = line.partition('|')
+            if 'render sidebar' in command:
+                try:
+                    tmux('resize-pane', '-t', pane, '-x', width)
+                except RuntimeError:
+                    pass  # Sidebar may have been removed during desktop takeover.
+    option('@slon_sidebar_width', '')
+
+
 def terminal(token):
     """The only client controlling the PTY. Detached clients' agents stay alive."""
     if not re.fullmatch(r'[a-zA-Z0-9-]{16,80}', token):
@@ -132,6 +154,7 @@ def terminal(token):
     # A second mobile client inherits the original zoom state for eventual restoration.
     if not option('@slon_owner'):
         option('@slon_zoom', '{}')
+        save_sidebar_width()
     option('@slon_owner', token)
     option('@slon_tty', tty)
     stopped = threading.Event()
@@ -184,6 +207,7 @@ def terminal(token):
                 except RuntimeError:
                     pass
             option('@slon_zoom', '{}')
+            restore_sidebar_width()
 
 
 def main():
