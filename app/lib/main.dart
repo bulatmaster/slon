@@ -1,0 +1,752 @@
+import 'package:material_ui/material_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:xterm/xterm.dart';
+
+import 'connection.dart';
+
+const green = Color(0xff8fbd89);
+const background = Color(0xff191b1a);
+
+void main() => runApp(const SlonApp());
+
+class SlonApp extends StatelessWidget {
+  const SlonApp({super.key});
+  @override
+  Widget build(BuildContext context) => MaterialApp(
+    title: 'SLON',
+    debugShowCheckedModeBanner: false,
+    theme: ThemeData(
+      brightness: Brightness.dark,
+      scaffoldBackgroundColor: background,
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: green,
+        brightness: Brightness.dark,
+        surface: background,
+      ),
+      appBarTheme: const AppBarTheme(
+        backgroundColor: background,
+        surfaceTintColor: Colors.transparent,
+      ),
+      inputDecorationTheme: InputDecorationTheme(
+        filled: true,
+        fillColor: const Color(0xff252826),
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(16),
+          borderSide: BorderSide.none,
+        ),
+      ),
+    ),
+    home: const Workspace(),
+  );
+}
+
+class Workspace extends StatefulWidget {
+  const Workspace({super.key});
+  @override
+  State<Workspace> createState() => _WorkspaceState();
+}
+
+class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
+  final connection = SlonConnection();
+  final scaffold = GlobalKey<ScaffoldState>();
+  final composer = TextEditingController(), search = TextEditingController();
+  final collapsed = <String>{};
+  String query = '';
+  double fontSize = 12;
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    connection.addListener(changed);
+    connection.load().catchError((Object e) {
+      connection.message = 'Не удалось прочитать настройки. Открой подключение и сохрани их снова.';
+      changed();
+    });
+  }
+
+  void changed() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    connection.removeListener(changed);
+    connection.dispose();
+    composer.dispose();
+    search.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) connection.disconnect();
+  }
+
+  Future<void> act(String action, {String? id, String? name}) async {
+    try {
+      await connection.act(action, id: id, name: name);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text('$e')));
+      }
+    }
+  }
+
+  Future<void> edit(Map<String, dynamic> row, String action) async {
+    if (action == 'rename') {
+      final input = TextEditingController(text: row['title']);
+      final result = await showDialog<String>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Название вкладки'),
+          content: TextField(
+            controller: input,
+            autofocus: true,
+            decoration: const InputDecoration(
+              helperText: 'Пустое поле — название от приложения',
+            ),
+            onSubmitted: (v) => Navigator.pop(ctx, v),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, input.text),
+              child: const Text('Сохранить'),
+            ),
+          ],
+        ),
+      );
+      if (result != null) await act('rename', id: row['id'], name: result);
+    } else if (action == 'close') {
+      final yes = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Закрыть вкладку?'),
+          content: Text(
+            '${row['title']}\n\nПроцесс в этой вкладке будет остановлен.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Отмена'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Закрыть'),
+            ),
+          ],
+        ),
+      );
+      if (yes == true) await act('close', id: row['id']);
+    }
+  }
+
+  Widget menu(Map<String, dynamic> row) => PopupMenuButton<String>(
+    tooltip: 'Действия с вкладкой',
+    onSelected: (v) => edit(row, v),
+    itemBuilder: (_) => [
+      PopupMenuItem(enabled: false, child: Text(row['title'], maxLines: 2)),
+      const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+      const PopupMenuItem(value: 'close', child: Text('Закрыть вкладку')),
+    ],
+  );
+
+  Future<void> contextMenu(Map<String, dynamic> row) async {
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.all(20),
+              child: Text(
+                row['title'],
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+            ListTile(
+              leading: const Icon(Icons.edit_outlined),
+              title: const Text('Переименовать'),
+              onTap: () => Navigator.pop(ctx, 'rename'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.close),
+              title: const Text('Закрыть вкладку'),
+              onTap: () => Navigator.pop(ctx, 'close'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (action != null && mounted) await edit(row, action);
+  }
+
+  Widget drawer() {
+    final groups = <String, List<Map<String, dynamic>>>{};
+    for (final row in connection.windows) {
+      groups.putIfAbsent(row['group'], () => []).add(row);
+    }
+    final names = groups.keys.toList()
+      ..sort(
+        (a, b) => '${groups[a]!.first['path']}'.compareTo(
+          '${groups[b]!.first['path']}',
+        ),
+      );
+    return Drawer(
+      width: 340,
+      backgroundColor: const Color(0xff202321),
+      child: SafeArea(
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
+              child: Row(
+                children: [
+                  const Text(
+                    '>S_',
+                    style: TextStyle(
+                      fontFamily: 'monospace',
+                      fontSize: 23,
+                      fontWeight: FontWeight.bold,
+                      color: green,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  const Text(
+                    'SLON',
+                    style: TextStyle(fontSize: 19, letterSpacing: 3),
+                  ),
+                  const Spacer(),
+                  IconButton(
+                    tooltip: 'Новая вкладка',
+                    onPressed: connection.connected ? () => act('new') : null,
+                    icon: const Icon(Icons.add),
+                  ),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              child: TextField(
+                controller: search,
+                decoration: const InputDecoration(
+                  hintText: 'Найти сессию',
+                  prefixIcon: Icon(Icons.search),
+                ),
+                onChanged: (v) => setState(() => query = v.toLowerCase()),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: ListView(
+                children: [
+                  for (final group in names)
+                    if (groups[group]!.any(
+                      (r) =>
+                          '${r['title']} $group'.toLowerCase().contains(query),
+                    )) ...[
+                      Builder(
+                        builder: (_) {
+                          final rows = groups[group]!;
+                          final active = rows.any((r) => r['active'] == true);
+                          final path = '${rows.first['path']}';
+                          final depth = names
+                              .where(
+                                (g) =>
+                                    g != group &&
+                                    path.startsWith(
+                                      '${groups[g]!.first['path']}/',
+                                    ),
+                              )
+                              .length;
+                          return ListTile(
+                            dense: true,
+                            contentPadding: EdgeInsets.only(
+                              left: 12 + depth * 14,
+                              right: 8,
+                            ),
+                            leading: Icon(
+                              collapsed.contains(group)
+                                  ? Icons.chevron_right
+                                  : Icons.expand_more,
+                              size: 20,
+                            ),
+                            horizontalTitleGap: 0,
+                            title: Text(
+                              group,
+                              style: TextStyle(
+                                color: active ? green : Colors.white70,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            trailing: Text(
+                              '${rows.length}',
+                              style: const TextStyle(color: Colors.white38),
+                            ),
+                            onTap: () => setState(() {
+                              collapsed.contains(group)
+                                  ? collapsed.remove(group)
+                                  : collapsed.add(group);
+                            }),
+                          );
+                        },
+                      ),
+                      if (!collapsed.contains(group) || query.isNotEmpty)
+                        for (final row in groups[group]!)
+                          if ('${row['title']} $group'.toLowerCase().contains(
+                            query,
+                          ))
+                            Padding(
+                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                              child: Material(
+                                color: row['active'] == true
+                                    ? green.withValues(alpha: .18)
+                                    : Colors.transparent,
+                                borderRadius: BorderRadius.circular(12),
+                                child: ListTile(
+                                  title: Text(
+                                    row['title'],
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      color: row['active'] == true
+                                          ? green
+                                          : Colors.white.withValues(
+                                              alpha: row['sleeping'] == true
+                                                  ? .4
+                                                  : .85,
+                                            ),
+                                    ),
+                                  ),
+                                  leading: row['bell'] == true
+                                      ? const Icon(
+                                          Icons.notifications_active,
+                                          color: Color(0xffebc46b),
+                                          size: 18,
+                                        )
+                                      : null,
+                                  onLongPress: () => contextMenu(row),
+                                  onTap: connection.connected
+                                      ? () async {
+                                          await act('select', id: row['id']);
+                                          if (mounted) {
+                                            scaffold.currentState
+                                                ?.closeDrawer();
+                                            FocusScope.of(context).unfocus();
+                                          }
+                                        }
+                                      : null,
+                                ),
+                              ),
+                            ),
+                    ],
+                  if (groups.isEmpty)
+                    const Padding(
+                      padding: EdgeInsets.all(24),
+                      child: Text(
+                        'Подключись к ноутбуку, чтобы увидеть свои сессии.',
+                        style: TextStyle(color: Colors.white54),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: const Text('Подключение'),
+              onTap: settings,
+            ),
+            if (connection.connected)
+              ListTile(
+                leading: const Icon(Icons.link_off),
+                title: const Text('Отключиться'),
+                onTap: () {
+                  connection.disconnect();
+                  scaffold.currentState?.closeDrawer();
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> settings() async {
+    scaffold.currentState?.closeDrawer();
+    final updated = await Navigator.of(context).push<Map<String, dynamic>>(
+      MaterialPageRoute(
+        builder: (_) => ConnectionSettings(initial: connection.profile),
+      ),
+    );
+    if (updated != null) {
+      connection.disconnect();
+      await connection.saveProfile(updated);
+    }
+  }
+
+  void submit() {
+    if (composer.text.isEmpty || !connection.connected) return;
+    connection.send(composer.text);
+    composer.clear();
+  }
+
+  Widget keyButton(String label, String data) => Padding(
+    padding: const EdgeInsets.only(right: 5),
+    child: OutlinedButton(
+      style: OutlinedButton.styleFrom(
+        minimumSize: const Size(42, 35),
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        side: const BorderSide(color: Color(0xff393e3a)),
+        foregroundColor: Colors.white70,
+      ),
+      onPressed: connection.connected ? () => connection.key(data) : null,
+      child: Text(label),
+    ),
+  );
+  @override
+  Widget build(BuildContext context) {
+    final active = connection.current;
+    return Scaffold(
+      key: scaffold,
+      drawer: drawer(),
+      resizeToAvoidBottomInset: true,
+      appBar: AppBar(
+        title: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              active?['title'] ?? 'SLON',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+            Text(
+              connection.connected
+                  ? (active?['group'] ?? 'Сессии')
+                  : 'SSH · твой рабочий стол',
+              style: const TextStyle(fontSize: 11, color: Colors.white54),
+            ),
+          ],
+        ),
+        actions: [
+          if (connection.connected)
+            IconButton(
+              tooltip: 'Новая вкладка',
+              onPressed: () => act('new'),
+              icon: const Icon(Icons.add),
+            ),
+          if (connection.connected && active != null) menu(active),
+          if (!connection.connected)
+            IconButton(
+              tooltip: 'Настройки',
+              onPressed: settings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
+        ],
+      ),
+      body: SafeArea(
+        top: false,
+        child: Column(
+          children: [
+            Expanded(
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: Opacity(
+                      opacity: connection.connected
+                          ? (active?['sleeping'] == true ? .4 : 1)
+                          : .18,
+                      child: TerminalView(
+                        connection.terminal,
+                        hardwareKeyboardOnly: true,
+                        readOnly: !connection.connected,
+                        textStyle: TerminalStyle(
+                          fontSize: fontSize,
+                          fontFamily: 'monospace',
+                        ),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                        theme: TerminalThemes.defaultTheme,
+                      ),
+                    ),
+                  ),
+                  if (!connection.connected)
+                    Center(
+                      child: SingleChildScrollView(
+                        child: Padding(
+                          padding: const EdgeInsets.all(28),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Container(
+                                width: 78,
+                                height: 78,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xff272d28),
+                                  borderRadius: BorderRadius.circular(22),
+                                ),
+                                alignment: Alignment.center,
+                                child: const Text(
+                                  '>S_',
+                                  style: TextStyle(
+                                    color: green,
+                                    fontSize: 27,
+                                    fontFamily: 'monospace',
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(height: 22),
+                              const Text(
+                                'Твои агенты. Всегда рядом.',
+                                style: TextStyle(
+                                  fontSize: 22,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                                textAlign: TextAlign.center,
+                              ),
+                              const SizedBox(height: 12),
+                              Text(
+                                connection.message,
+                                maxLines: 6,
+                                overflow: TextOverflow.ellipsis,
+                                textAlign: TextAlign.center,
+                                style: const TextStyle(
+                                  color: Colors.white60,
+                                  height: 1.5,
+                                ),
+                              ),
+                              const SizedBox(height: 26),
+                              FilledButton.icon(
+                                onPressed: connection.busy
+                                    ? null
+                                    : connection.profile == null
+                                    ? settings
+                                    : connection.connect,
+                                icon: connection.busy
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.arrow_forward),
+                                label: Text(
+                                  connection.profile == null
+                                      ? 'Настроить SSH'
+                                      : connection.busy
+                                      ? 'Подключение…'
+                                      : 'Подключиться',
+                                ),
+                              ),
+                              const SizedBox(height: 14),
+                              const Text(
+                                'Управление перейдёт на телефон.\nВсе запущенные агенты сохранятся.',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: Colors.white38,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            if (connection.connected) ...[
+              Container(
+                color: background,
+                padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
+                child: SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      keyButton('Esc', '\x1b'),
+                      keyButton('Tab', '\t'),
+                      keyButton('↑', '\x1b[A'),
+                      keyButton('↓', '\x1b[B'),
+                      keyButton('←', '\x1b[D'),
+                      keyButton('→', '\x1b[C'),
+                      keyButton('Enter', '\r'),
+                      keyButton('Ctrl C', '\x03'),
+                      IconButton(
+                        tooltip: 'Уменьшить шрифт',
+                        onPressed: () => setState(
+                          () => fontSize = (fontSize - 1).clamp(8, 22),
+                        ),
+                        icon: const Icon(Icons.text_decrease, size: 20),
+                      ),
+                      IconButton(
+                        tooltip: 'Увеличить шрифт',
+                        onPressed: () => setState(
+                          () => fontSize = (fontSize + 1).clamp(8, 22),
+                        ),
+                        icon: const Icon(Icons.text_increase, size: 20),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(10, 5, 10, 10),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: composer,
+                        minLines: 1,
+                        maxLines: 5,
+                        keyboardType: TextInputType.multiline,
+                        textCapitalization: TextCapitalization.sentences,
+                        decoration: const InputDecoration(
+                          hintText: 'Сообщение или команда…',
+                          contentPadding: EdgeInsets.all(14),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    IconButton.filled(
+                      tooltip: 'Отправить',
+                      onPressed: submit,
+                      icon: const Icon(Icons.arrow_upward),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class ConnectionSettings extends StatefulWidget {
+  const ConnectionSettings({super.key, this.initial});
+  final Map<String, dynamic>? initial;
+  @override
+  State<ConnectionSettings> createState() => _ConnectionSettingsState();
+}
+
+class _ConnectionSettingsState extends State<ConnectionSettings> {
+  final fields = <String, TextEditingController>{};
+  final labels = const {
+    'host': 'Адрес ноутбука (из сервера-посредника)',
+    'port': 'Порт ноутбука',
+    'user': 'Пользователь ноутбука',
+    'hostFingerprint': 'Отпечаток ноутбука SHA256:…',
+    'jumpHost': 'Сервер-посредник (пусто — напрямую)',
+    'jumpPort': 'Порт сервера',
+    'jumpUser': 'Пользователь сервера',
+    'jumpFingerprint': 'Отпечаток сервера SHA256:…',
+    'privateKey': 'Закрытый SSH-ключ',
+  };
+  @override
+  void initState() {
+    super.initState();
+    for (final key in labels.keys) {
+      fields[key] = TextEditingController(
+        text:
+            '${widget.initial?[key] ?? (key == 'port' || key == 'jumpPort' ? 22 : '')}',
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    for (final field in fields.values) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('Подключение')),
+    body: ListView(
+      padding: const EdgeInsets.all(20),
+      children: [
+        const Text(
+          'Ключ хранится в защищённом хранилище телефона. Отпечатки проверяются при каждом подключении.',
+          style: TextStyle(color: Colors.white60),
+        ),
+        const SizedBox(height: 20),
+        for (final key in labels.keys)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: TextField(
+              controller: fields[key],
+              obscureText: key == 'privateKey',
+              autocorrect: false,
+              enableSuggestions: false,
+              decoration: InputDecoration(
+                labelText: labels[key],
+                suffixIcon: key == 'privateKey'
+                    ? IconButton(
+                        tooltip: 'Вставить SSH-ключ',
+                        icon: const Icon(Icons.content_paste),
+                        onPressed: () async {
+                          final data = await Clipboard.getData(
+                            Clipboard.kTextPlain,
+                          );
+                          if (mounted && data?.text != null) {
+                            fields[key]!.text = data!.text!;
+                          }
+                        },
+                      )
+                    : null,
+              ),
+              keyboardType: key.endsWith('ort')
+                  ? TextInputType.number
+                  : TextInputType.text,
+            ),
+          ),
+        FilledButton(
+          onPressed: () {
+            final p = {
+              for (final entry in fields.entries)
+                entry.key: entry.value.text.trim(),
+            };
+            final jump = p['jumpHost']!.isNotEmpty;
+            if (p['host']!.isEmpty ||
+                p['user']!.isEmpty ||
+                int.tryParse(p['port']!) == null ||
+                !p['hostFingerprint']!.startsWith('SHA256:') ||
+                !p['privateKey']!.contains('PRIVATE KEY') ||
+                (jump &&
+                    (p['jumpUser']!.isEmpty ||
+                        int.tryParse(p['jumpPort']!) == null ||
+                        !p['jumpFingerprint']!.startsWith('SHA256:')))) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                const SnackBar(
+                  content: Text(
+                    'Проверь адреса, порты, ключ и отпечатки серверов.',
+                  ),
+                ),
+              );
+              return;
+            }
+            Navigator.pop(context, p);
+          },
+          child: const Text('Сохранить'),
+        ),
+      ],
+    ),
+  );
+}

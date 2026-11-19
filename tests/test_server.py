@@ -1,0 +1,108 @@
+import importlib.util
+import os
+from pathlib import Path
+import pty
+import subprocess
+import time
+import unittest
+import uuid
+
+SPEC = importlib.util.spec_from_file_location('slon_server', Path(__file__).parents[1] / 'server/slon.py')
+server = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(server)
+
+
+class ServerTest(unittest.TestCase):
+    def setUp(self):
+        server.SOCKET = 'slon-test-' + uuid.uuid4().hex[:8]
+        server.SESSION = 'projects'
+        subprocess.run(['tmux', '-L', server.SOCKET, '-f', '/dev/null', 'new-session', '-d', '-s', 'projects', '-n', 'first', 'bash --noprofile --norc'], check=True)
+        server.option('@slon_owner', 'test-owner')
+        self.first = server.windows()[0]
+
+    def tearDown(self):
+        subprocess.run(['tmux', '-L', server.SOCKET, 'kill-server'], capture_output=True)
+
+    def call(self, action, **kw):
+        return server.api(dict(action=action, token='test-owner', id=self.first['id'], **kw))
+
+    def test_metadata_and_mutations(self):
+        name = '✳ S — $(touch /should-never-exist)'
+        self.call('rename', name=name)
+        self.assertEqual(server.windows()[0]['title'], name)
+        self.assertTrue(server.windows()[0]['manual'])
+        created = self.call('new')['id']
+        self.assertNotEqual(created, self.first['id'])
+        self.call('select')
+        self.assertTrue(next(w for w in server.windows() if w['id'] == self.first['id'])['active'])
+        self.call('close')
+        self.assertEqual(len(server.windows()), 1)
+
+    def test_wrong_owner_and_last_window(self):
+        with self.assertRaises(ValueError):
+            server.api(dict(action='close', token='other', id=self.first['id']))
+        with self.assertRaises(ValueError):
+            self.call('close')
+        with self.assertRaises(ValueError):
+            self.call('rename', name='bad\nname')
+
+    def test_raw_application_title_and_sidebar_filter(self):
+        pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}', 'sleep 120')
+        server.tmux('select-pane', '-t', pane, '-T', '✳ Original 🤖 title | app')
+        server.tmux('select-pane', '-t', pane)
+        self.assertEqual(server.windows()[0]['title'], '✳ Original 🤖 title | app')
+
+    def test_mobile_detaches_display_preserves_process_and_restores_zoom(self):
+        server.option('@slon_owner', '')
+        pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}', 'bash --noprofile --norc')
+        pid = int(server.tmux('display-message', '-p', '-t', pane, '#{pane_pid}'))
+        master, slave = pty.openpty()
+        env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
+        process = subprocess.Popen(['python3', str(Path(__file__).parents[1] / 'server/slon.py'), 'terminal', 'test-mobile-owner-123'], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
+        os.close(slave)
+        try:
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline:
+                if server.tmux('display-message', '-p', '#{window_zoomed_flag}') == '1':
+                    break
+                time.sleep(.1)
+            self.assertEqual(server.tmux('display-message', '-p', '#{window_zoomed_flag}'), '1')
+            process.terminate()
+            process.wait(timeout=10)
+            os.kill(pid, 0)
+            self.assertEqual(server.option('@slon_owner'), '')
+            self.assertEqual(server.tmux('display-message', '-p', '#{window_zoomed_flag}'), '0')
+        finally:
+            if process.poll() is None:
+                process.kill()
+                process.wait()
+            os.close(master)
+
+    def test_desktop_can_take_back_control(self):
+        server.option('@slon_owner', '')
+        env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
+        mobile_master, mobile_slave = pty.openpty()
+        desktop_master, desktop_slave = pty.openpty()
+        mobile = subprocess.Popen(['python3', str(Path(__file__).parents[1] / 'server/slon.py'), 'terminal', 'test-mobile-owner-456'], stdin=mobile_slave, stdout=mobile_slave, stderr=mobile_slave, env=env, start_new_session=True)
+        desktop = None
+        try:
+            deadline = time.monotonic() + 5
+            while not server.tmux('list-clients') and time.monotonic() < deadline:
+                time.sleep(.1)
+            # The same attach command used by the existing desktop/SSH launcher.
+            desktop = subprocess.Popen(['tmux', '-L', server.SOCKET, 'attach', '-t', 'projects'], stdin=desktop_slave, stdout=desktop_slave, stderr=desktop_slave, env=env, start_new_session=True)
+            mobile.wait(timeout=8)
+            self.assertEqual(server.option('@slon_owner'), '')
+            self.assertIsNone(desktop.poll())
+            self.assertEqual(len(server.tmux('list-clients').splitlines()), 1)
+        finally:
+            for process in (mobile, desktop):
+                if process and process.poll() is None:
+                    process.terminate()
+                    process.wait(timeout=5)
+            for fd in (mobile_master, mobile_slave, desktop_master, desktop_slave):
+                os.close(fd)
+
+
+if __name__ == '__main__':
+    unittest.main()

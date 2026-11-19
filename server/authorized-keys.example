@@ -1,0 +1,4 @@
+# Laptop: append the dedicated public key after these options.
+restrict,pty,command="/usr/bin/python3 /home/bulat/Projects/_environment/slon/server/slon.py" ssh-ed25519 PUBLIC_KEY slon-phone
+# Relay user slon-relay (shell /usr/sbin/nologin):
+restrict,port-forwarding,permitopen="127.0.0.1:22058" ssh-ed25519 PUBLIC_KEY slon-phone
