@@ -1,0 +1,146 @@
+import 'package:flutter/widgets.dart';
+import 'package:speech_to_text/speech_to_text.dart';
+
+/// Partial hypotheses replace one another, never the user's existing draft.
+class DictationDraft {
+  DictationDraft(TextEditingValue value) {
+    final selection = value.selection;
+    final start = selection.isValid ? selection.start : value.text.length;
+    final end = selection.isValid ? selection.end : value.text.length;
+    prefix = value.text.substring(0, start);
+    suffix = value.text.substring(end);
+    lastText = value.text;
+  }
+  late final String prefix, suffix;
+  late String lastText;
+  TextEditingValue? apply(String current, String words) {
+    if (current != lastText || words.isEmpty) return null;
+    final left = prefix.isNotEmpty && !RegExp(r'\s$').hasMatch(prefix)
+        ? '$prefix '
+        : prefix;
+    final right = suffix.isNotEmpty && !RegExp(r'^[\s.,!?;:]').hasMatch(suffix)
+        ? ' $suffix'
+        : suffix;
+    lastText = '$left$words$right';
+    return TextEditingValue(
+      text: lastText,
+      selection: TextSelection.collapsed(offset: left.length + words.length),
+    );
+  }
+}
+
+class VoiceDictation extends ChangeNotifier {
+  VoiceDictation(this.text, {required this.onMessage});
+  final TextEditingController text;
+  final void Function(String) onMessage;
+  final SpeechToText speech = SpeechToText();
+  bool starting = false, listening = false, _disposed = false;
+  int _epoch = 0;
+  bool get busy => starting || listening;
+  void emit() {
+    if (!_disposed) notifyListeners();
+  }
+
+  Future<void> toggle() async {
+    if (starting) return;
+    if (listening) {
+      await speech.stop();
+      listening = false;
+      emit();
+      return;
+    }
+    final epoch = ++_epoch;
+    starting = true;
+    emit();
+    try {
+      final ready = await speech.initialize(
+        options: [SpeechToText.androidNoBluetooth],
+        onStatus: (status) {
+          if (_disposed) return;
+          listening = status == SpeechToText.listeningStatus;
+          emit();
+        },
+        onError: (error) {
+          if (_disposed) return;
+          listening = false;
+          starting = false;
+          emit();
+          final code = error.errorMsg;
+          if (code.contains('no_match') || code.contains('speech_timeout')) {
+            onMessage('Речь не распознана. Нажми микрофон и попробуй ещё раз.');
+          } else if (code.contains('permission')) {
+            onMessage('Разреши доступ к микрофону в настройках SLON.');
+          } else if (code.contains('network')) {
+            onMessage(
+              'Для распознавания сейчас нужен интернет. Текст сохранён.',
+            );
+          } else {
+            onMessage('Диктовка остановлена. Можно попробовать ещё раз.');
+          }
+        },
+      );
+      if (_disposed || epoch != _epoch) return;
+      if (!ready) {
+        onMessage(
+          'Разреши микрофон и проверь службу распознавания речи на телефоне.',
+        );
+        return;
+      }
+      final locales = await speech.locales();
+      if (_disposed || epoch != _epoch) return;
+      final russian = locales
+          .where((l) => l.localeId.toLowerCase().startsWith('ru'))
+          .firstOrNull;
+      final draft = DictationDraft(text.value);
+      listening = true;
+      await speech.listen(
+        listenOptions: SpeechListenOptions(
+          localeId: russian?.localeId ?? 'ru-RU',
+          listenFor: const Duration(minutes: 2),
+          pauseFor: const Duration(seconds: 6),
+          partialResults: true,
+          autoPunctuation: true,
+          listenMode: ListenMode.dictation,
+          cancelOnError: true,
+        ),
+        onResult: (result) {
+          if (_disposed || epoch != _epoch) return;
+          final value = draft.apply(text.text, result.recognizedWords);
+          if (value != null) text.value = value;
+          if (result.finalResult) {
+            listening = false;
+            emit();
+          }
+        },
+      );
+    } catch (_) {
+      if (!_disposed && epoch == _epoch) {
+        listening = false;
+        onMessage(
+          'Не удалось запустить диктовку. Проверь разрешение микрофона.',
+        );
+      }
+    } finally {
+      if (!_disposed && epoch == _epoch) {
+        starting = false;
+        emit();
+      }
+    }
+  }
+
+  void cancel() {
+    ++_epoch;
+    starting = false;
+    listening = false;
+    speech.cancel();
+    emit();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    ++_epoch;
+    speech.cancel();
+    super.dispose();
+  }
+}

@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
+import 'dictation.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
@@ -50,6 +51,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final connection = SlonConnection();
   final scaffold = GlobalKey<ScaffoldState>();
   final composer = TextEditingController(), search = TextEditingController();
+  late final VoiceDictation voice;
   final collapsed = <String>{};
   String query = '';
   double fontSize = 12;
@@ -57,6 +59,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    voice = VoiceDictation(
+      composer,
+      onMessage: (message) {
+        if (mounted) {
+          ScaffoldMessenger.of(context)
+              .showSnackBar(SnackBar(content: Text(message)));
+        }
+      },
+    )..addListener(voiceChanged);
     connection.addListener(changed);
     connection.load().catchError((Object e) {
       connection.message = 'Не удалось прочитать настройки. Открой подключение и сохрани их снова.';
@@ -64,7 +75,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     });
   }
 
+  void voiceChanged() {
+    if (mounted) setState(() {});
+  }
+
   void changed() {
+    if (!connection.connected && voice.busy) voice.cancel();
     if (mounted) setState(() {});
   }
 
@@ -73,6 +89,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     connection.removeListener(changed);
     connection.dispose();
+    voice.removeListener(voiceChanged);
+    voice.dispose();
     composer.dispose();
     search.dispose();
     super.dispose();
@@ -80,10 +98,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) connection.disconnect();
+    if (state == AppLifecycleState.paused) {
+      voice.cancel();
+      connection.disconnect();
+    }
   }
 
   Future<void> act(String action, {String? id, String? name}) async {
+    if (voice.busy) voice.cancel();
     try {
       await connection.act(action, id: id, name: name);
     } catch (e) {
@@ -394,7 +416,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void submit() {
-    if (composer.text.isEmpty || !connection.connected) return;
+    if (composer.text.isEmpty || !connection.connected || voice.busy) return;
+    voice.cancel();
     connection.send(composer.text);
     composer.clear();
   }
@@ -610,20 +633,43 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     Expanded(
                       child: TextField(
                         controller: composer,
+                        readOnly: voice.busy,
                         minLines: 1,
                         maxLines: 5,
                         keyboardType: TextInputType.multiline,
                         textCapitalization: TextCapitalization.sentences,
-                        decoration: const InputDecoration(
-                          hintText: 'Сообщение или команда…',
-                          contentPadding: EdgeInsets.all(14),
+                        decoration: InputDecoration(
+                          hintText: voice.busy
+                              ? 'Говори…'
+                              : 'Сообщение или команда…',
+                          helperText: voice.busy
+                              ? 'Слушаю · нажми ■ для остановки'
+                              : null,
+                          contentPadding: const EdgeInsets.all(14),
                         ),
                       ),
                     ),
-                    const SizedBox(width: 7),
+                    IconButton(
+                      tooltip: voice.listening
+                          ? 'Остановить диктовку'
+                          : 'Диктовка на русском',
+                      onPressed: voice.starting ? null : voice.toggle,
+                      color: voice.busy ? green : Colors.white70,
+                      icon: voice.starting
+                          ? const SizedBox(
+                              width: 20,
+                              height: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              voice.listening
+                                  ? Icons.stop_circle
+                                  : Icons.mic_none,
+                            ),
+                    ),
                     IconButton.filled(
                       tooltip: 'Отправить',
-                      onPressed: submit,
+                      onPressed: voice.busy ? null : submit,
                       icon: const Icon(Icons.arrow_upward),
                     ),
                   ],

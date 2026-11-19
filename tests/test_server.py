@@ -6,6 +6,7 @@ import subprocess
 import time
 import unittest
 import uuid
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location('slon_server', Path(__file__).parents[1] / 'server/slon.py')
 server = importlib.util.module_from_spec(SPEC)
@@ -38,6 +39,23 @@ class ServerTest(unittest.TestCase):
         self.call('close')
         self.assertEqual(len(server.windows()), 1)
 
+    def test_select_hides_sidebar_before_switch(self):
+        server.tmux('split-window', '-d', '-t', self.first['id'], 'sleep 120')
+        server.tmux('new-window', '-n', 'other', 'bash --noprofile --norc')
+        original = server.tmux
+        checked = []
+
+        def observe(*args):
+            if args[0] == 'select-window':
+                checked.append(original('display-message', '-p', '-t', self.first['id'], '#{window_zoomed_flag}'))
+            return original(*args)
+
+        with patch.object(server, 'tmux', side_effect=observe):
+            self.call('select')
+            self.call('select')
+        self.assertEqual(checked, ['1', '1'])
+        self.assertEqual(server.tmux('display-message', '-p', '-t', self.first['id'], '#{window_zoomed_flag}'), '1')
+
     def test_wrong_owner_and_last_window(self):
         with self.assertRaises(ValueError):
             server.api(dict(action='close', token='other', id=self.first['id']))
@@ -48,6 +66,9 @@ class ServerTest(unittest.TestCase):
 
     def test_raw_application_title_and_sidebar_filter(self):
         pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}', 'sleep 120')
+        deadline = time.monotonic() + 3
+        while server.tmux('display-message', '-p', '-t', pane, '#{pane_current_command}') != 'sleep' and time.monotonic() < deadline:
+            time.sleep(.02)
         server.tmux('select-pane', '-t', pane, '-T', '✳ Original 🤖 title | app')
         server.tmux('select-pane', '-t', pane)
         self.assertEqual(server.windows()[0]['title'], '✳ Original 🤖 title | app')
@@ -56,6 +77,7 @@ class ServerTest(unittest.TestCase):
         server.option('@slon_owner', '')
         pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}', 'bash --noprofile --norc')
         pid = int(server.tmux('display-message', '-p', '-t', pane, '#{pane_pid}'))
+        server.tmux('set-hook', '-t', 'projects', 'client-attached', 'set-option -F -t projects @zoom_at_attach "#{window_zoomed_flag}"')
         master, slave = pty.openpty()
         env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
         process = subprocess.Popen(['python3', str(Path(__file__).parents[1] / 'server/slon.py'), 'terminal', 'test-mobile-owner-123'], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
@@ -67,6 +89,10 @@ class ServerTest(unittest.TestCase):
                     break
                 time.sleep(.1)
             self.assertEqual(server.tmux('display-message', '-p', '#{window_zoomed_flag}'), '1')
+            deadline = time.monotonic() + 3
+            while not server.option('@zoom_at_attach') and time.monotonic() < deadline:
+                time.sleep(.02)
+            self.assertEqual(server.option('@zoom_at_attach'), '1')
             process.terminate()
             process.wait(timeout=10)
             os.kill(pid, 0)

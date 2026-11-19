@@ -60,6 +60,20 @@ def windows():
     return list(rows.values())
 
 
+def prepare_window(row):
+    """Hide terminal chrome before the mobile client can see this window."""
+    wid = row['id']
+    saved = json.loads(option('@slon_zoom') or '{}')
+    zoom = tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}')
+    if wid not in saved:
+        saved[wid] = zoom
+        option('@slon_zoom', json.dumps(saved))
+    # select-pane without -Z would reveal all panes again, even when already zoomed.
+    tmux('select-pane', '-Z', '-t', row['pane'])
+    if tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}') != '1':
+        tmux('resize-pane', '-Z', '-t', row['pane'])
+
+
 def require_owner(token):
     if not token or option('@slon_owner') != token:
         raise ValueError('Управление на другом устройстве. Нажми «Подключиться».')
@@ -75,8 +89,8 @@ def api(request):
     if action not in ('new',) and row is None:
         raise ValueError('Вкладка уже закрыта')
     if action == 'select':
+        prepare_window(row)
         tmux('select-window', '-t', row['id'])
-        tmux('select-pane', '-t', row['pane'])
     elif action == 'rename':
         name = str(request.get('name', '')).strip()
         if len(name) > 300 or any(ord(c) < 32 for c in name):
@@ -89,15 +103,21 @@ def api(request):
     elif action == 'close':
         if len(rows) <= 1:
             raise ValueError('Оставь хотя бы одну вкладку, чтобы сохранить сессию')
+        for other in rows:
+            if other['id'] != row['id']:
+                prepare_window(other)
         tmux('kill-window', '-t', row['id'])
     elif action == 'new':
         cwd = row['cwd'] if row else str(Path.home())
         if not Path(cwd).is_dir():
             cwd = str(Path.home())
-        wid = tmux('new-window', '-P', '-F', '#{window_id}', '-t', SESSION + ':', '-c', cwd)
+        wid = tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', SESSION + ':', '-c', cwd)
         if row:
             tmux('set-option', '-w', '-t', wid, '@tabby_group', row['group'])
             tmux('set-option', '-w', '-t', wid, '@tabby_appearance_key', row['path'])
+        created = next(r for r in windows() if r['id'] == wid)
+        prepare_window(created)
+        tmux('select-window', '-t', wid)
         return dict(id=wid)
     else:
         raise ValueError('Неизвестное действие')
@@ -130,14 +150,7 @@ def terminal(token):
                     return
                 current = next((r for r in windows() if r['active']), None)
                 if current:
-                    wid = current['id']
-                    saved = json.loads(option('@slon_zoom') or '{}')
-                    zoom = tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}')
-                    if wid not in saved:
-                        saved[wid] = zoom
-                        option('@slon_zoom', json.dumps(saved))
-                    if zoom != '1':
-                        tmux('resize-pane', '-Z', '-t', current['pane'])
+                    prepare_window(current)
             except (RuntimeError, ValueError):
                 pass
             stopped.wait(.4)
@@ -149,6 +162,9 @@ def terminal(token):
     for sig in (signal.SIGHUP, signal.SIGTERM):
         signal.signal(sig, stop)
     try:
+        current = next((r for r in windows() if r['active']), None)
+        if current:
+            prepare_window(current)
         child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION])
         thread = threading.Thread(target=monitor, daemon=True)
         thread.start()
