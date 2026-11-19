@@ -81,6 +81,27 @@ class SlonConnection extends ChangeNotifier {
     disconnect(notify: false);
     final generation = _generation;
     busy = true;
+    Future<T> step<T>(
+      Future<T> task,
+      String stage, {
+      void Function(T)? closeIfCancelled,
+    }) {
+      message = stage;
+      emit();
+      return task
+          .then((value) {
+            if (_generation != generation) {
+              closeIfCancelled?.call(value);
+              throw StateError('Подключение отменено');
+            }
+            return value;
+          })
+          .timeout(
+            const Duration(seconds: 12),
+            onTimeout: () => throw TimeoutException(stage),
+          );
+    }
+
     message = 'Подключение по SSH…';
     emit();
     try {
@@ -88,46 +109,55 @@ class SlonConnection extends ChangeNotifier {
       SSHSocket socket;
       if ((p['jumpHost'] ?? '').toString().isNotEmpty) {
         _jump = _client(
-          await SSHSocket.connect(
-            p['jumpHost'],
-            int.parse('${p['jumpPort'] ?? 22}'),
-            timeout: const Duration(seconds: 12),
+          await step(
+            SSHSocket.connect(
+              p['jumpHost'],
+              int.parse('${p['jumpPort'] ?? 22}'),
+              timeout: const Duration(seconds: 12),
+            ),
+            'Соединение с сервером…',
+            closeIfCancelled: (s) => s.close(),
           ),
           p['jumpUser'],
           p['jumpFingerprint'],
         );
-        await _jump!.authenticated;
-        socket = await _jump!.forwardLocal(
-          p['host'],
-          int.parse('${p['port']}'),
+        await step(_jump!.authenticated, 'Авторизация на сервере…');
+        socket = await step(
+          _jump!.forwardLocal(p['host'], int.parse('${p['port']}')),
+          'Открытие туннеля к ноутбуку…',
+          closeIfCancelled: (s) => s.close(),
         );
       } else {
-        socket = await SSHSocket.connect(
-          p['host'],
-          int.parse('${p['port']}'),
-          timeout: const Duration(seconds: 12),
+        socket = await step(
+          SSHSocket.connect(
+            p['host'],
+            int.parse('${p['port']}'),
+            timeout: const Duration(seconds: 12),
+          ),
+          'Соединение с ноутбуком…',
+          closeIfCancelled: (s) => s.close(),
         );
       }
       _host = _client(socket, p['user'], p['hostFingerprint']);
-      await _host!.authenticated;
-      if (_generation != generation) {
-        disconnect();
-        return;
-      }
-      await refresh();
+      await step(_host!.authenticated, 'Авторизация на ноутбуке…');
+      await step(refresh(), 'Загрузка вкладок…');
       final random = Random.secure();
       token = List.generate(
         24,
         (_) => random.nextInt(16).toRadixString(16),
       ).join();
       terminal.write('\x1b[2J\x1b[H');
-      _shell = await _host!.execute(
-        'terminal $token',
-        pty: SSHPtyConfig(
-          type: 'xterm-256color',
-          width: max(20, terminal.viewWidth),
-          height: max(6, terminal.viewHeight),
+      _shell = await step(
+        _host!.execute(
+          'terminal $token',
+          pty: SSHPtyConfig(
+            type: 'xterm-256color',
+            width: max(20, terminal.viewWidth),
+            height: max(6, terminal.viewHeight),
+          ),
         ),
+        'Открытие терминала…',
+        closeIfCancelled: (s) => s?.close(),
       );
       connected = true;
       message = 'Подключено';
@@ -155,11 +185,18 @@ class SlonConnection extends ChangeNotifier {
         }
       });
     } catch (e) {
-      disconnect(notify: false);
-      message = 'Не удалось подключиться: $e';
+      if (_generation == generation) {
+        disconnect(notify: false);
+        message = e is TimeoutException
+            ? 'Нет ответа: ${e.message} Проверь туннель и повтори подключение.'
+            : 'Не удалось подключиться: $e';
+        emit();
+      }
     } finally {
-      busy = false;
-      emit();
+      if (_generation == generation) {
+        busy = false;
+        emit();
+      }
     }
   }
 
@@ -242,6 +279,7 @@ class SlonConnection extends ChangeNotifier {
 
   void disconnect({bool notify = true}) {
     _generation++;
+    busy = false;
     _poll?.cancel();
     _poll = null;
     _shell?.close();

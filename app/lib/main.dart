@@ -702,7 +702,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                               const SizedBox(height: 26),
                               FilledButton.icon(
                                 onPressed: connection.busy
-                                    ? null
+                                    ? () => connection.disconnect()
                                     : connection.profile == null
                                     ? settings
                                     : connection.connect,
@@ -719,7 +719,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                                   connection.profile == null
                                       ? 'Настроить SSH'
                                       : connection.busy
-                                      ? 'Подключение…'
+                                      ? 'Отменить подключение'
                                       : 'Подключиться',
                                 ),
                               ),
