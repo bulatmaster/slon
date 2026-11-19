@@ -34,6 +34,18 @@ def tmux(*args):
     return p.stdout.rstrip('\n')
 
 
+def sync_graphical_environment():
+    """Remote clients must not erase the desktop clipboard environment."""
+    result = subprocess.run(['systemctl', '--user', 'show-environment'],
+                            capture_output=True, text=True, timeout=5)
+    if result.returncode:
+        return
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition('=')
+        if key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR') and value:
+            tmux('set-environment', '-t', SESSION, key, value)
+
+
 def option(key, value=None):
     if value is None:
         return tmux('show-options', '-qv', '-t', SESSION, key)
@@ -90,12 +102,14 @@ def claim_desktop(token):
 
 
 def desktop():
+    sync_graphical_environment()
     """Keep Alacritty open after mobile takeover; reclaim only on explicit Enter."""
     token = 'desktop-' + uuid.uuid4().hex
     while True:
         claim_desktop(token)
         with control_lock():
-            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION]) if option('@slon_owner') == token else None
+            sync_graphical_environment()
+            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION]) if option('@slon_owner') == token else None
         if child:
             child.wait()
         if option('@slon_owner') == token:
@@ -210,6 +224,7 @@ def _api(request):
                 prepare_window(other)
         tmux('kill-window', '-t', row['id'])
     elif action == 'new':
+        sync_graphical_environment()
         cwd = row['cwd'] if row else str(Path.home())
         if not Path(cwd).is_dir():
             cwd = str(Path.home())
@@ -332,7 +347,8 @@ def terminal(token):
             current = next((r for r in windows() if r['active']), None)
             if current:
                 prepare_window(current)
-            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-d', '-t', '=' + SESSION])
+            sync_graphical_environment()
+            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION])
         thread = threading.Thread(target=monitor, daemon=True)
         thread.start()
         child.wait()

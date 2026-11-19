@@ -63,6 +63,20 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(copied, [data])
             calls.assert_any_call('send-keys', '-t', self.first['pane'], 'C-v')
 
+    def test_remote_environment_repaired_for_new_windows(self):
+        server.tmux('set-environment', '-u', '-t', 'projects', 'DISPLAY')
+        original_run = subprocess.run
+        def run(args, **kwargs):
+            if args[0] == 'systemctl':
+                return subprocess.CompletedProcess(args, 0,
+                    'DISPLAY=:91\nWAYLAND_DISPLAY=wayland-test\nXAUTHORITY=/test/auth\nSECRET=excluded\n', '')
+            return original_run(args, **kwargs)
+        with patch.object(server.subprocess, 'run', side_effect=run):
+            self.call('new')
+        self.assertEqual(server.tmux('show-environment', '-t', 'projects', 'DISPLAY'), 'DISPLAY=:91')
+        self.assertEqual(server.tmux('show-environment', '-t', 'projects', 'XAUTHORITY'), 'XAUTHORITY=/test/auth')
+        self.assertNotIn('SECRET=excluded', server.tmux('show-environment', '-t', 'projects'))
+
     def test_metadata_and_mutations(self):
         name = '✳ S — $(touch /should-never-exist)'
         self.call('rename', name=name)
