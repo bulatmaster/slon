@@ -3,6 +3,29 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/dictation.dart';
 
 void main() {
+  test('Short partial and automatic final results retain the longer draft', () {
+    final draft = DictationDraft(TextEditingValue.empty);
+    final first = draft.apply('', 'Проверь сайт и сохрани весь результат')!;
+    expect(draft.apply(first.text, 'Проверь сайт'), isNull);
+    expect(draft.lastText, first.text);
+    expect(
+      draft
+          .apply(first.text, 'Проверь сайт и сохрани весь результат завтра')!
+          .text,
+      'Проверь сайт и сохрани весь результат завтра',
+    );
+  });
+  test('A second dictation appends to the first after a pause', () {
+    final first = DictationDraft(TextEditingValue.empty);
+    final value = first.apply('', 'Первая фраза')!;
+    first.finish();
+    final second = DictationDraft(value);
+    expect(
+      second.apply(value.text, 'вторая фраза')!.text,
+      'Первая фраза вторая фраза',
+    );
+  });
+
   test('Partial results replace hypotheses and preserve existing text', () {
     final draft = DictationDraft(
       const TextEditingValue(

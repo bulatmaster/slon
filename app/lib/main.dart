@@ -100,10 +100,27 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       },
     )..addListener(voiceChanged);
     connection.addListener(changed);
-    connection.load().catchError((Object e) {
-      connection.message = 'Не удалось прочитать настройки. Открой подключение и сохрани их снова.';
-      changed();
-    });
+    connection
+        .load()
+        .then((_) {
+          if (mounted &&
+              WidgetsBinding.instance.lifecycleState !=
+                  AppLifecycleState.paused) {
+            connectOnOpen();
+          }
+        })
+        .catchError((Object e) {
+          connection.message = 'Не удалось прочитать настройки. Открой подключение и сохрани их снова.';
+          changed();
+        });
+  }
+
+  void connectOnOpen() {
+    if (!connection.connected &&
+        !connection.busy &&
+        connection.profile != null) {
+      connection.connect();
+    }
   }
 
   void voiceChanged() {
@@ -133,6 +150,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (state == AppLifecycleState.paused) {
       voice.cancel();
       connection.disconnect();
+    } else if (state == AppLifecycleState.resumed) {
+      connectOnOpen();
     }
   }
 

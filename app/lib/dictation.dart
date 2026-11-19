@@ -14,9 +14,16 @@ class DictationDraft {
   late final String prefix, suffix;
   late String lastText;
   bool _finished = false;
+  int _wordCount = 0;
   void finish() => _finished = true;
   TextEditingValue? apply(String current, String words) {
     if (_finished || current != lastText || words.trim().isEmpty) return null;
+    // Android may retract most of a partial transcript, including in the
+    // automatic final result. Never let that delete already displayed words.
+    words = words.trim();
+    final wordCount = words.split(RegExp(r'\s+')).length;
+    if (wordCount < _wordCount) return null;
+    _wordCount = wordCount;
     final left = prefix.isNotEmpty && !RegExp(r'\s$').hasMatch(prefix)
         ? '$prefix '
         : prefix;
