@@ -4,6 +4,7 @@ import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
 import 'dictation.dart';
+import 'terminal_links.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
@@ -111,8 +112,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       composer,
       onMessage: (message) {
         if (mounted) {
-          ScaffoldMessenger.of(context)
-              .showSnackBar(SnackBar(content: Text(message)));
+          notice(message);
         }
       },
     )..addListener(voiceChanged);
@@ -138,6 +138,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         connection.profile != null) {
       connection.connect();
     }
+  }
+
+  void notice(String message) {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.hideCurrentMaterialBanner();
+    messenger.showMaterialBanner(
+      MaterialBanner(
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: messenger.hideCurrentMaterialBanner,
+            child: const Text('OK'),
+          ),
+        ],
+      ),
+    );
   }
 
   void voiceChanged() {
@@ -181,8 +197,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       await connection.act(action, id: id, name: name);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text('$e')));
+        notice('$e');
       }
     }
   }
@@ -508,18 +523,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       }
       await connection.attachImage(bytes, id);
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Картинка передана · агенту отправлен Ctrl+V'),
-          ),
-        );
+        notice('Картинка передана · агенту отправлен Ctrl+V');
       }
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Не удалось вставить картинку: $e')),
-        );
-      }
+      if (mounted) notice('Не удалось вставить картинку: $e');
     } finally {
       pickingImage = false;
       if (mounted) setState(() => attaching = false);
@@ -607,7 +614,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                         connection.terminal,
                         key: terminalView,
                         keyboardType: TextInputType.text,
-                        onTapUp: (_, _) {
+                        onTapUp: (_, cell) async {
+                          final url = terminalLinkAt(connection.terminal, cell);
+                          if (url != null) {
+                            terminalView.currentState?.closeKeyboard();
+                            try {
+                              await const MethodChannel('slon/platform')
+                                  .invokeMethod('openUrl', url.toString());
+                            } catch (_) {
+                              if (mounted) notice('Не удалось открыть ссылку');
+                            }
+                            return;
+                          }
                           if (connection.connected) {
                             terminalView.currentState?.requestKeyboard();
                           }
@@ -769,6 +787,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       ),
                       keyButton('Tab', '\t', shifted: '\x1b[Z'),
                       keyButton('/', '/', shifted: '?'),
+                      keyButton('Пробел', ' '),
                       keyButton('↑', '\x1b[A', shifted: '\x1b[1;2A'),
                       keyButton('↓', '\x1b[B', shifted: '\x1b[1;2B'),
                       keyButton('←', '\x1b[D', shifted: '\x1b[1;2D'),
@@ -855,7 +874,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       tooltip: voice.listening
                           ? 'Остановить диктовку'
                           : 'Диктовка на русском',
-                      onPressed: voice.starting || voice.recognizing
+                      onPressed: voice.recognizing && !voice.recording
                           ? null
                           : voice.toggle,
                       icon: voice.starting || voice.recognizing
@@ -865,7 +884,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                               child: CircularProgressIndicator(strokeWidth: 2),
                             )
                           : Icon(
-                              voice.listening
+                              voice.recording
                                   ? Icons.stop_rounded
                                   : Icons.mic_none,
                             ),

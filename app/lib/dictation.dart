@@ -46,19 +46,30 @@ class VoiceDictation extends ChangeNotifier {
   final TextEditingController text;
   final void Function(String) onMessage;
   final SpeechToText speech;
-  bool starting = false,
-      listening = false,
-      recognizing = false,
-      _disposed = false;
-  Timer? _finalTimer;
+  bool starting = false, listening = false, recognizing = false;
+  bool recording = false, _disposed = false;
+  Timer? _finalTimer, _restartTimer;
   int _epoch = 0;
   DictationDraft? _draft;
-  bool get busy => starting || listening || recognizing;
+  bool get busy => recording || starting || listening || recognizing;
+
+  void emit() {
+    if (!_disposed) notifyListeners();
+  }
+
   void finishRecognition() {
     _finalTimer?.cancel();
     _draft?.finish();
+    ++_epoch; // Ignore any late result from this segment.
     recognizing = false;
     listening = false;
+    starting = recording;
+    if (recording) {
+      _restartTimer?.cancel();
+      _restartTimer = Timer(const Duration(milliseconds: 350), () {
+        if (recording && !_disposed) startSegment();
+      });
+    }
     emit();
   }
 
@@ -67,22 +78,22 @@ class VoiceDictation extends ChangeNotifier {
     recognizing = true;
     listening = false;
     _finalTimer?.cancel();
-    _finalTimer = Timer(const Duration(seconds: 8), () {
-      finishRecognition();
-      onMessage(
-        'Распознавание завершено по таймауту. Полученный текст сохранён.',
-      );
-    });
+    _finalTimer = Timer(const Duration(seconds: 8), finishRecognition);
     emit();
   }
 
-  void emit() {
-    if (!_disposed) notifyListeners();
-  }
-
   Future<void> toggle() async {
-    if (starting || recognizing) return;
-    if (listening) {
+    if (busy) {
+      recording = false;
+      _restartTimer?.cancel();
+      if (recognizing) {
+        emit();
+        return;
+      }
+      if (!listening) {
+        cancel();
+        return;
+      }
       awaitFinal();
       try {
         await speech.stop();
@@ -91,6 +102,11 @@ class VoiceDictation extends ChangeNotifier {
       }
       return;
     }
+    recording = true;
+    await startSegment();
+  }
+
+  Future<void> startSegment() async {
     final epoch = ++_epoch;
     starting = true;
     emit();
@@ -99,38 +115,34 @@ class VoiceDictation extends ChangeNotifier {
         options: [SpeechToText.androidNoBluetooth],
         finalTimeout: const Duration(seconds: 8),
         onStatus: (status) {
-          if (_disposed) return;
+          if (_disposed || !busy) return;
           if (status == SpeechToText.listeningStatus) {
-            if (!recognizing) listening = true;
+            if (!recognizing && recording) listening = true;
           } else if (listening) {
             awaitFinal();
           }
           emit();
         },
         onError: (error) {
-          if (_disposed) return;
-          finishRecognition();
-          starting = false;
-          emit();
+          if (_disposed || !busy) return;
           final code = error.errorMsg;
           if (code.contains('no_match') || code.contains('speech_timeout')) {
-            onMessage('Речь не распознана. Нажми микрофон и попробуй ещё раз.');
-          } else if (code.contains('permission')) {
-            onMessage('Разреши доступ к микрофону в настройках SLON.');
-          } else if (code.contains('network')) {
-            onMessage(
-              'Для распознавания сейчас нужен интернет. Текст сохранён.',
-            );
-          } else {
-            onMessage('Диктовка остановлена. Можно попробовать ещё раз.');
+            finishRecognition();
+            return;
           }
+          recording = false;
+          finishRecognition();
+          onMessage(
+            code.contains('permission')
+                ? 'Разреши доступ к микрофону в настройках SLON.'
+                : 'Распознавание недоступно. Полученный текст сохранён.',
+          );
         },
       );
       if (_disposed || epoch != _epoch) return;
       if (!ready) {
-        onMessage(
-          'Разреши микрофон и проверь службу распознавания речи на телефоне.',
-        );
+        recording = false;
+        onMessage('Разреши микрофон и проверь службу распознавания речи.');
         return;
       }
       final locales = await speech.locales();
@@ -155,17 +167,14 @@ class VoiceDictation extends ChangeNotifier {
           if (_disposed || epoch != _epoch) return;
           final value = draft.apply(text.text, result.recognizedWords);
           if (value != null) text.value = value;
-          if (result.finalResult) {
-            finishRecognition();
-          }
+          if (result.finalResult) finishRecognition();
         },
       );
     } catch (_) {
       if (!_disposed && epoch == _epoch) {
-        listening = false;
-        onMessage(
-          'Не удалось запустить диктовку. Проверь разрешение микрофона.',
-        );
+        recording = false;
+        finishRecognition();
+        onMessage('Не удалось продолжить диктовку. Текст сохранён.');
       }
     } finally {
       if (!_disposed && epoch == _epoch) {
@@ -176,6 +185,8 @@ class VoiceDictation extends ChangeNotifier {
   }
 
   void cancel() {
+    recording = false;
+    _restartTimer?.cancel();
     _finalTimer?.cancel();
     recognizing = false;
     _draft?.finish();
@@ -188,8 +199,9 @@ class VoiceDictation extends ChangeNotifier {
 
   @override
   void dispose() {
-    _finalTimer?.cancel();
     _disposed = true;
+    _restartTimer?.cancel();
+    _finalTimer?.cancel();
     ++_epoch;
     speech.cancel();
     super.dispose();

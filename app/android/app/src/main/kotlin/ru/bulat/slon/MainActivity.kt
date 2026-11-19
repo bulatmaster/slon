@@ -42,6 +42,14 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "slon/platform")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "openUrl" -> {
+                        try {
+                            val uri = Uri.parse(call.arguments as String)
+                            require(uri.scheme == "https" || uri.scheme == "http")
+                            startActivity(Intent(Intent.ACTION_VIEW, uri))
+                            result.success(null)
+                        } catch (e: Exception) { result.error("url", "Не удалось открыть ссылку", null) }
+                    }
                     "supportDirectory" -> result.success(filesDir.absolutePath)
                     "clipboardImage" -> {
                         val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip

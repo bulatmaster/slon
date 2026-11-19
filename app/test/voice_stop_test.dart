@@ -7,6 +7,7 @@ import 'package:speech_to_text/speech_recognition_result.dart';
 class FakeSpeech implements SpeechToText {
   dynamic result;
   dynamic status;
+  int listens = 0;
   void words(String words, {bool finalResult = false}) => result(
     SpeechRecognitionResult.fromJson({
       'alternates': [
@@ -24,6 +25,7 @@ class FakeSpeech implements SpeechToText {
       case #locales:
         return Future<List<LocaleName>>.value([]);
       case #listen:
+        listens++;
         result = call.namedArguments[#onResult];
         status('listening');
         return Future<void>.value();
@@ -38,6 +40,28 @@ class FakeSpeech implements SpeechToText {
 }
 
 void main() {
+  testWidgets(
+    'System finals restart recognition and accumulate segments until Stop',
+    (tester) async {
+      final text = TextEditingController();
+      final speech = FakeSpeech();
+      final voice = VoiceDictation(text, onMessage: (_) {}, recognizer: speech);
+      await voice.toggle();
+      speech.words('Первая фраза', finalResult: true);
+      expect(voice.busy, isTrue);
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(speech.listens, 2);
+      speech.words('вторая фраза', finalResult: true);
+      expect(text.text, 'Первая фраза вторая фраза');
+      await voice.toggle(); // Stop during the gap before the next segment.
+      await tester.pump(const Duration(seconds: 1));
+      expect(speech.listens, 2);
+      expect(voice.busy, isFalse);
+      voice.dispose();
+      text.dispose();
+    },
+  );
+
   test(
     'Stop waits for final words without retracting the displayed text',
     () async {
