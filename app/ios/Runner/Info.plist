@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
 	<key>NSMicrophoneUsageDescription</key>
-	<string>Микрофон нужен для диктовки сообщения в SLON.</string>
+	<string>Микрофон нужен для диктовки сообщения в SNOW.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Преобразование диктовки в текст сообщения.</string>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
@@ -11,7 +11,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>SLON</string>
+	<string>SNOW</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>

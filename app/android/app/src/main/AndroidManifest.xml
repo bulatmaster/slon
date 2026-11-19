@@ -2,7 +2,7 @@
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <application
-        android:label="SLON"
+        android:label="SNOW"
         android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@drawable/slon_icon">

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SLON's restricted SSH endpoint. No network listener and no shell RPC."""
+"""SNOW's restricted SSH endpoint. No network listener and no shell RPC."""
 import base64
 import fcntl
 import select
@@ -112,7 +112,7 @@ def desktop():
                 summary = [(r['group'], r['title']) for r in rows]
                 current = (state['device'], summary)
                 if current != previous:
-                    print('\033[2J\033[H\033[90mSLON · Управление на другом устройстве\n'
+                    print('\033[2J\033[H\033[90mSNOW · Управление на другом устройстве\n'
                           'Enter — вернуть управление сюда · Q — закрыть окно\n')
                     for group, title in summary:
                         print(f'  {group} / {title}')
@@ -371,7 +371,7 @@ def main():
             result = dict(error=str(e))
         print(json.dumps(result, ensure_ascii=False))
     else:
-        raise SystemExit('SLON: only terminal and api are permitted')
+        raise SystemExit('SNOW: command not permitted')
 
 
 if __name__ == '__main__':

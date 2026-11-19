@@ -134,7 +134,7 @@ class VoiceDictation extends ChangeNotifier {
           finishRecognition();
           onMessage(
             code.contains('permission')
-                ? 'Разреши доступ к микрофону в настройках SLON.'
+                ? 'Разреши доступ к микрофону в настройках SNOW.'
                 : 'Распознавание недоступно. Полученный текст сохранён.',
           );
         },

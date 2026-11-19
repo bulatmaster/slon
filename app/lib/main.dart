@@ -15,7 +15,7 @@ class SlonApp extends StatelessWidget {
   const SlonApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'SLON',
+    title: 'SNOW',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       brightness: Brightness.dark,
@@ -328,7 +328,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 12),
                   const Text(
-                    'SLON',
+                    'SNOW',
                     style: TextStyle(fontSize: 19, letterSpacing: 3),
                   ),
                   const Spacer(),
@@ -571,7 +571,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              active?['title'] ?? 'SLON',
+              active?['title'] ?? 'SNOW',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
@@ -932,7 +932,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   final fields = <String, TextEditingController>{};
   final labels = const {
     'localHost': 'Локальный адрес ноутбука (пусто — только сервер)',
-    'localPort': 'Локальный порт SLON',
+    'localPort': 'Локальный порт SNOW',
     'host': 'Адрес ноутбука (из сервера-посредника)',
     'port': 'Порт ноутбука',
     'user': 'Пользователь ноутбука',
