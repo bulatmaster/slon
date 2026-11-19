@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Агенты — GUI
+Comment=Графическая панель существующих вкладок tmux
+Exec=/home/bulat/Projects/_environment/agent-terminal/gui/open.sh
+Icon=utilities-terminal
+Terminal=false
+Categories=System;TerminalEmulator;
+StartupWMClass=agent-terminal-gui
