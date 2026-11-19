@@ -205,6 +205,31 @@ class SlonConnection extends ChangeNotifier {
     await refresh();
   }
 
+  Future<void> attachImage(Uint8List bytes, String id) async {
+    final host = _host;
+    if (!connected || host == null) throw StateError('Сначала подключись');
+    final metadata = base64Url.encode(
+      utf8.encode(jsonEncode({'token': token, 'id': id, 'size': bytes.length})),
+    );
+    final upload = await host.execute('image $metadata');
+    try {
+      final output = upload.stdout
+          .cast<List<int>>()
+          .transform(utf8.decoder)
+          .join();
+      final errors = upload.stderr.drain<void>();
+      upload.stdin.add(bytes);
+      await upload.stdin.close();
+      final response = jsonDecode(
+        await output.timeout(const Duration(seconds: 95)),
+      );
+      await errors;
+      if (response['error'] != null) throw StateError(response['error']);
+    } finally {
+      upload.close();
+    }
+  }
+
   void send(String text) {
     if (!connected) return;
     terminal.paste(text);

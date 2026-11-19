@@ -54,9 +54,23 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final VoiceDictation voice;
   Future<void> draftWrites = Future<void>.value();
   bool draftEdited = false;
+  bool attaching = false, pickingImage = false;
+  final composerScroll = ScrollController();
 
   void saveDraft() {
     draftEdited = true;
+    if (voice.busy) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && composerScroll.hasClients) {
+          composerScroll.animateTo(
+            composerScroll.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 150),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    }
+    if (mounted) setState(() {});
     final value = composer.text;
     // Serialize writes so a slow earlier hypothesis cannot replace newer text.
     draftWrites = draftWrites
@@ -125,6 +139,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void voiceChanged() {
+    if (!voice.busy) insertDictation();
     if (mounted) setState(() {});
   }
 
@@ -142,12 +157,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     voice.dispose();
     composer.removeListener(saveDraft);
     composer.dispose();
+    composerScroll.dispose();
     search.dispose();
     super.dispose();
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (pickingImage) return;
     if (state == AppLifecycleState.paused) {
       voice.cancel();
       connection.disconnect();
@@ -467,10 +484,49 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
-  void submit() {
+  Future<void> attachImage({bool clipboard = false}) async {
+    final id = connection.current?['id'] as String?;
+    if (attaching || voice.busy || !connection.connected || id == null) return;
+    setState(() => attaching = true);
+    try {
+      pickingImage = !clipboard;
+      final bytes = await const MethodChannel('slon/platform')
+          .invokeMethod<Uint8List>(clipboard ? 'clipboardImage' : 'pickImage');
+      pickingImage = false;
+      if (bytes == null) {
+        if (clipboard) {
+          final text = await Clipboard.getData(Clipboard.kTextPlain);
+          if (text?.text?.isNotEmpty == true &&
+              connection.connected &&
+              connection.current?['id'] == id) {
+            connection.terminal.paste(text!.text!);
+          }
+        }
+        return;
+      }
+      await connection.attachImage(bytes, id);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Картинка передана · агенту отправлен Ctrl+V'),
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Не удалось вставить картинку: $e')),
+        );
+      }
+    } finally {
+      pickingImage = false;
+      if (mounted) setState(() => attaching = false);
+    }
+  }
+
+  void insertDictation() {
     if (composer.text.isEmpty || !connection.connected || voice.busy) return;
-    voice.cancel();
-    connection.send(composer.text);
+    connection.terminal.paste(composer.text);
     composer.clear();
   }
 
@@ -547,7 +603,16 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           : .18,
                       child: TerminalView(
                         connection.terminal,
-                        hardwareKeyboardOnly: true,
+                        onKeyEvent: (_, event) {
+                          if (event is KeyDownEvent &&
+                              HardwareKeyboard.instance.isControlPressed &&
+                              event.logicalKey == LogicalKeyboardKey.keyV) {
+                            attachImage(clipboard: true);
+                            return KeyEventResult.handled;
+                          }
+                          return KeyEventResult.ignored;
+                        },
+                        hardwareKeyboardOnly: false,
                         readOnly: !connection.connected,
                         textStyle: TerminalStyle(
                           fontSize: fontSize,
@@ -656,6 +721,20 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   scrollDirection: Axis.horizontal,
                   child: Row(
                     children: [
+                      IconButton(
+                        tooltip: 'Прикрепить изображение',
+                        onPressed: attaching || voice.busy
+                            ? null
+                            : () => attachImage(),
+                        icon: const Icon(Icons.add_photo_alternate_outlined),
+                      ),
+                      OutlinedButton(
+                        onPressed: attaching || voice.busy
+                            ? null
+                            : () => attachImage(clipboard: true),
+                        child: Text(attaching ? 'Загрузка…' : 'Ctrl V'),
+                      ),
+                      const SizedBox(width: 5),
                       keyButton('Esc', '\x1b'),
                       Padding(
                         padding: const EdgeInsets.only(right: 5),
@@ -699,28 +778,50 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+              if (voice.busy)
+                Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 4,
+                  ),
+                  child: LinearProgressIndicator(
+                    color: voice.recognizing ? Colors.amber : green,
+                    backgroundColor: const Color(0xff303431),
+                    minHeight: 3,
+                  ),
+                ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(10, 5, 10, 10),
                 child: Row(
                   crossAxisAlignment: CrossAxisAlignment.end,
                   children: [
                     Expanded(
-                      child: TextField(
-                        controller: composer,
-                        readOnly: voice.busy,
-                        minLines: 1,
-                        maxLines: 5,
-                        keyboardType: TextInputType.multiline,
-                        textCapitalization: TextCapitalization.sentences,
-                        decoration: InputDecoration(
-                          hintText: voice.busy
-                              ? 'Говори…'
-                              : 'Сообщение или команда…',
-                          helperText: voice.busy
-                              ? 'Слушаю · нажми ■ для остановки'
-                              : null,
-                          contentPadding: const EdgeInsets.all(14),
-                        ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          if (voice.busy || composer.text.isNotEmpty)
+                            Text(
+                              voice.recognizing
+                                  ? 'Распознаю последние слова…'
+                                  : voice.busy
+                                  ? 'Слушаю…'
+                                  : 'Сохранённая диктовка',
+                              style: const TextStyle(color: Colors.white60),
+                            ),
+                          if (composer.text.isNotEmpty)
+                            ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 85),
+                              child: SingleChildScrollView(
+                                controller: composerScroll,
+                                child: Text(composer.text),
+                              ),
+                            ),
+                          if (!voice.busy && composer.text.isNotEmpty)
+                            TextButton(
+                              onPressed: insertDictation,
+                              child: const Text('Вставить в терминал'),
+                            ),
+                        ],
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -739,8 +840,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       tooltip: voice.listening
                           ? 'Остановить диктовку'
                           : 'Диктовка на русском',
-                      onPressed: voice.starting ? null : voice.toggle,
-                      icon: voice.starting
+                      onPressed: voice.starting || voice.recognizing
+                          ? null
+                          : voice.toggle,
+                      icon: voice.starting || voice.recognizing
                           ? const SizedBox(
                               width: 20,
                               height: 20,
@@ -754,7 +857,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                     IconButton.filled(
                       tooltip: 'Отправить',
-                      onPressed: voice.busy ? null : submit,
+                      onPressed: voice.busy ? null : () => connection.key('\r'),
                       icon: const Icon(Icons.arrow_upward),
                     ),
                   ],

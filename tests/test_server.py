@@ -1,4 +1,5 @@
 import importlib.util
+import io
 import os
 from pathlib import Path
 import pty
@@ -26,6 +27,39 @@ class ServerTest(unittest.TestCase):
 
     def call(self, action, **kw):
         return server.api(dict(action=action, token='test-owner', id=self.first['id'], **kw))
+
+    def test_image_upload_requires_owner_and_valid_size(self):
+        with self.assertRaises(ValueError):
+            server.image_upload(dict(token='wrong', size=10), io.BytesIO(b''))
+        for size in (0, -1, 21 * 1024 * 1024, '10'):
+            with self.assertRaises(ValueError):
+                server.image_upload(dict(token='test-owner', size=size,
+                                         id=self.first['id']), io.BytesIO(b''))
+
+    def test_image_upload_rejects_truncated_and_non_png(self):
+        for data in (b'not a png', b'\x89PNG\r\n\x1a\n'):
+            with self.assertRaises(ValueError):
+                server.image_upload(dict(token='test-owner', size=100,
+                                         id=self.first['id']), io.BytesIO(data))
+
+    def test_image_upload_pastes_into_original_pane(self):
+        data = b'\x89PNG\r\n\x1a\n' + b'test'
+        original_run = subprocess.run
+        copied = []
+        def run(args, **kwargs):
+            if args[0] == 'systemctl':
+                return subprocess.CompletedProcess(args, 0, 'WAYLAND_DISPLAY=wayland-0', '')
+            if args[0] == 'wl-copy':
+                copied.append(kwargs['input'])
+                return subprocess.CompletedProcess(args, 0, b'', b'')
+            return original_run(args, **kwargs)
+        with patch.object(server.subprocess, 'run', side_effect=run), \
+             patch.object(server, 'tmux', wraps=server.tmux) as calls:
+            result = server.image_upload(dict(token='test-owner', size=len(data),
+                                             id=self.first['id']), io.BytesIO(data))
+            self.assertTrue(result['ok'])
+            self.assertEqual(copied, [data])
+            calls.assert_any_call('send-keys', '-t', self.first['pane'], 'C-v')
 
     def test_metadata_and_mutations(self):
         name = '✳ S — $(touch /should-never-exist)'

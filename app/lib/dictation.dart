@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/widgets.dart';
 import 'package:speech_to_text/speech_to_text.dart';
 
@@ -39,27 +41,54 @@ class DictationDraft {
 }
 
 class VoiceDictation extends ChangeNotifier {
-  VoiceDictation(this.text, {required this.onMessage});
+  VoiceDictation(this.text, {required this.onMessage, SpeechToText? recognizer})
+    : speech = recognizer ?? SpeechToText();
   final TextEditingController text;
   final void Function(String) onMessage;
-  final SpeechToText speech = SpeechToText();
-  bool starting = false, listening = false, _disposed = false;
+  final SpeechToText speech;
+  bool starting = false,
+      listening = false,
+      recognizing = false,
+      _disposed = false;
+  Timer? _finalTimer;
   int _epoch = 0;
   DictationDraft? _draft;
-  bool get busy => starting || listening;
+  bool get busy => starting || listening || recognizing;
+  void finishRecognition() {
+    _finalTimer?.cancel();
+    _draft?.finish();
+    recognizing = false;
+    listening = false;
+    emit();
+  }
+
+  void awaitFinal() {
+    if (recognizing) return;
+    recognizing = true;
+    listening = false;
+    _finalTimer?.cancel();
+    _finalTimer = Timer(const Duration(seconds: 8), () {
+      finishRecognition();
+      onMessage(
+        'Распознавание завершено по таймауту. Полученный текст сохранён.',
+      );
+    });
+    emit();
+  }
+
   void emit() {
     if (!_disposed) notifyListeners();
   }
 
   Future<void> toggle() async {
-    if (starting) return;
+    if (starting || recognizing) return;
     if (listening) {
-      // Freeze exactly what is visible before Android delivers its late final result.
-      _draft?.finish();
-      ++_epoch;
-      listening = false;
-      emit();
-      await speech.stop();
+      awaitFinal();
+      try {
+        await speech.stop();
+      } catch (_) {
+        finishRecognition();
+      }
       return;
     }
     final epoch = ++_epoch;
@@ -68,14 +97,19 @@ class VoiceDictation extends ChangeNotifier {
     try {
       final ready = await speech.initialize(
         options: [SpeechToText.androidNoBluetooth],
+        finalTimeout: const Duration(seconds: 8),
         onStatus: (status) {
           if (_disposed) return;
-          listening = status == SpeechToText.listeningStatus;
+          if (status == SpeechToText.listeningStatus) {
+            if (!recognizing) listening = true;
+          } else if (listening) {
+            awaitFinal();
+          }
           emit();
         },
         onError: (error) {
           if (_disposed) return;
-          listening = false;
+          finishRecognition();
           starting = false;
           emit();
           final code = error.errorMsg;
@@ -122,9 +156,7 @@ class VoiceDictation extends ChangeNotifier {
           final value = draft.apply(text.text, result.recognizedWords);
           if (value != null) text.value = value;
           if (result.finalResult) {
-            draft.finish();
-            listening = false;
-            emit();
+            finishRecognition();
           }
         },
       );
@@ -144,6 +176,8 @@ class VoiceDictation extends ChangeNotifier {
   }
 
   void cancel() {
+    _finalTimer?.cancel();
+    recognizing = false;
     _draft?.finish();
     ++_epoch;
     starting = false;
@@ -154,6 +188,7 @@ class VoiceDictation extends ChangeNotifier {
 
   @override
   void dispose() {
+    _finalTimer?.cancel();
     _disposed = true;
     ++_epoch;
     speech.cancel();

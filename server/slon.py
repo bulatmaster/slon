@@ -124,6 +124,39 @@ def api(request):
     return dict(ok=True)
 
 
+
+def image_upload(request, stream):
+    """Read a bounded PNG over SSH stdin and deliver the usual agent paste key."""
+    require_owner(request.get('token'))
+    size = request.get('size')
+    if type(size) is not int or not 0 < size <= 20 * 1024 * 1024:
+        raise ValueError('Картинка должна быть не больше 20 МБ')
+    row = next((r for r in windows() if r['id'] == request.get('id')), None)
+    if row is None:
+        raise ValueError('Вкладка уже закрыта')
+    data = stream.read(size)
+    if len(data) != size or not data.startswith(b'\x89PNG\r\n\x1a\n'):
+        raise ValueError('Не удалось получить PNG целиком')
+    require_owner(request.get('token'))
+    # SSH does not inherit the graphical session environment.
+    env = os.environ.copy()
+    env['XDG_RUNTIME_DIR'] = f'/run/user/{os.getuid()}'
+    session_env = subprocess.run(['systemctl', '--user', 'show-environment'],
+                                 capture_output=True, text=True, timeout=5)
+    for line in session_env.stdout.splitlines():
+        key, _, value = line.partition('=')
+        if key in ('WAYLAND_DISPLAY', 'DISPLAY'):
+            env[key] = value
+    result = subprocess.run(['wl-copy', '--type', 'image/png'], input=data,
+                            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                            env=env, timeout=10)
+    if result.returncode:
+        raise ValueError('Не удалось поместить изображение в буфер ноутбука')
+    require_owner(request.get('token'))
+    tmux('send-keys', '-t', row['pane'], 'C-v')
+    return dict(ok=True)
+
+
 def save_sidebar_width():
     # Tabby's daemon can adopt phone-constrained widths as its global target.
     # Keep the desktop preference across mobile-to-mobile takeovers as well.
@@ -215,11 +248,17 @@ def main():
     args = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', '')) or sys.argv[1:]
     if len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
-    elif len(args) == 2 and args[0] == 'api' and len(args[1]) < 10000:
+    elif len(args) == 2 and args[0] in ('api', 'image') and len(args[1]) < 10000:
         try:
             request = json.loads(base64.urlsafe_b64decode(args[1]))
-            result = dict(result=api(request))
-        except (ValueError, RuntimeError, TypeError) as e:
+            if args[0] == 'image':
+                signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(ValueError('Истекло время загрузки')))
+                signal.alarm(90)
+                result = dict(result=image_upload(request, sys.stdin.buffer))
+                signal.alarm(0)
+            else:
+                result = dict(result=api(request))
+        except (ValueError, RuntimeError, TypeError, OSError, subprocess.TimeoutExpired) as e:
             result = dict(error=str(e))
         print(json.dumps(result, ensure_ascii=False))
     else:
