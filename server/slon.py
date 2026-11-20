@@ -101,9 +101,46 @@ def claim_desktop(token):
         restore_layout()
 
 
+def wait_for_desktop_reclaim():
+    """Wait for a key or mouse press in the inactive desktop window."""
+    previous = None
+    pending = b''
+    settings = termios.tcgetattr(0)
+    try:
+        tty_module.setcbreak(0)
+        # Report mouse presses using SGR coordinates, even outside the text.
+        print('\033[?1000h\033[?1006h', end='', flush=True)
+        while True:
+            state = control_state()
+            summary = [(r['group'], r['title']) for r in windows()]
+            current = (state['device'], summary)
+            if current != previous:
+                print('\033[2J\033[H\033[90mSNOW · Управление на другом устройстве\n'
+                      'Щелчок или Enter — вернуть управление · Q — закрыть окно\n')
+                for group, title in summary:
+                    print(f'  {group} / {title}')
+                print('\033[0m', end='', flush=True)
+                previous = current
+            ready, _, _ = select.select([0], [], [], .4)
+            if not ready:
+                continue
+            key = os.read(0, 4096)
+            if not key or key in (b'q', b'Q', b'\x03'):
+                return False
+            if b'\r' in key or b'\n' in key:
+                return True
+            pending = (pending + key)[-128:]
+            for press in re.finditer(rb'\x1b\[<(\d+);\d+;\d+M', pending):
+                # 0–2 are mouse buttons. Modifier bits are allowed, wheel is not.
+                if (int(press[1]) & ~28) in (0, 1, 2):
+                    return True
+    finally:
+        print('\033[?1000l\033[?1006l', end='', flush=True)
+        termios.tcsetattr(0, termios.TCSAFLUSH, settings)
+
+
 def desktop():
-    sync_graphical_environment()
-    """Keep Alacritty open after mobile takeover; reclaim only on explicit Enter."""
+    """Keep Alacritty open after mobile takeover until desktop input reclaims it."""
     token = 'desktop-' + uuid.uuid4().hex
     while True:
         claim_desktop(token)
@@ -116,31 +153,8 @@ def desktop():
             option('@slon_owner', '')
             option('@slon_device', 'idle')
             return child.returncode if child else 0
-        previous = None
-        settings = termios.tcgetattr(0)
-        try:
-            tty_module.setcbreak(0)
-            while True:
-                state = control_state()
-                rows = windows()
-                summary = [(r['group'], r['title']) for r in rows]
-                current = (state['device'], summary)
-                if current != previous:
-                    print('\033[2J\033[H\033[90mSNOW · Управление на другом устройстве\n'
-                          'Enter — вернуть управление сюда · Q — закрыть окно\n')
-                    for group, title in summary:
-                        print(f'  {group} / {title}')
-                    print('\033[0m', end='', flush=True)
-                    previous = current
-                ready, _, _ = select.select([0], [], [], .4)
-                if ready:
-                    key = os.read(0, 1)
-                    if key in (b'\r', b'\n'):
-                        break
-                    if not key or key in (b'q', b'Q', b'\x03'):
-                        return 0
-        finally:
-            termios.tcsetattr(0, termios.TCSADRAIN, settings)
+        if not wait_for_desktop_reclaim():
+            return 0
 
 
 def windows():

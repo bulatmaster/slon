@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
 import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -43,6 +44,23 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "slon/platform")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "keepConnectionInBackground" -> {
+                        val service = Intent(this, TerminalConnectionService::class.java)
+                        try {
+                            if (call.arguments == true) {
+                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                    startForegroundService(service)
+                                } else {
+                                    startService(service)
+                                }
+                            } else {
+                                stopService(service)
+                            }
+                            result.success(null)
+                        } catch (e: IllegalStateException) {
+                            result.error("connectionService", e.message, null)
+                        }
+                    }
                     "isRussianKeyboard" -> {
                         val subtype = getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype
                         @Suppress("DEPRECATION")
@@ -91,5 +109,10 @@ class MainActivity : FlutterActivity() {
         val uri = data?.data
         if (resultCode == RESULT_OK && uri != null) readImage(uri, result)
         else result.success(null)
+    }
+
+    override fun onDestroy() {
+        stopService(Intent(this, TerminalConnectionService::class.java))
+        super.onDestroy()
     }
 }

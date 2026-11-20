@@ -63,7 +63,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final VoiceDictation voice;
   Future<void> draftWrites = Future<void>.value();
   bool draftEdited = false;
-  bool attaching = false, pickingImage = false;
+  bool attaching = false;
+  bool _autoConnectAttempted = false;
+  bool _keepConnectionInBackground = false;
   final composerScroll = ScrollController();
 
   void saveDraft() {
@@ -155,11 +157,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void connectOnOpen() {
-    if (!connection.connected &&
+    if (!_autoConnectAttempted &&
+        !connection.connected &&
         !connection.busy &&
         connection.profile != null) {
-      connection.connect();
+      connectTerminal();
     }
+  }
+
+  Future<void> connectTerminal() {
+    _autoConnectAttempted = true;
+    return connection.connect();
   }
 
   void notice(String message) {
@@ -186,7 +194,25 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void changed() {
     if (!connection.controlling && voice.busy) voice.cancel();
     if (!connection.controlling) terminalIme?.close();
+    syncConnectionService();
     if (mounted) setState(() {});
+  }
+
+  Future<void> syncConnectionService() async {
+    if (!Platform.isAndroid) return;
+    final keepAlive =
+        connection.controlling || connection.takingControl || connection.busy;
+    if (keepAlive == _keepConnectionInBackground) return;
+    _keepConnectionInBackground = keepAlive;
+    try {
+      await const MethodChannel('slon/platform')
+          .invokeMethod<void>('keepConnectionInBackground', keepAlive);
+    } on PlatformException catch (e) {
+      debugPrint('SNOW: $e');
+      if (_keepConnectionInBackground == keepAlive) {
+        _keepConnectionInBackground = !keepAlive;
+      }
+    }
   }
 
   void terminalFocusChanged() {
@@ -232,12 +258,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (pickingImage) return;
     if (state == AppLifecycleState.paused) {
       voice.cancel();
+    } else if (state == AppLifecycleState.detached) {
       connection.disconnect();
     } else if (state == AppLifecycleState.resumed) {
       connectOnOpen();
+      syncConnectionService();
     }
   }
 
@@ -560,10 +587,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     terminalIme?.flush();
     setState(() => attaching = true);
     try {
-      pickingImage = !clipboard;
       final bytes = await const MethodChannel('slon/platform')
           .invokeMethod<Uint8List>(clipboard ? 'clipboardImage' : 'pickImage');
-      pickingImage = false;
       if (bytes == null) {
         if (clipboard) {
           final text = await Clipboard.getData(Clipboard.kTextPlain);
@@ -582,7 +607,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     } catch (e) {
       if (mounted) notice('Не удалось вставить картинку: $e');
     } finally {
-      pickingImage = false;
       if (mounted) setState(() => attaching = false);
     }
   }
@@ -644,7 +668,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   }
                 : connection.profile == null
                 ? settings
-                : connection.connect,
+                : connectTerminal,
             child: Text(
               pending
                   ? 'Отменить'

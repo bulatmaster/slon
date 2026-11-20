@@ -16,6 +16,27 @@ class ConnectedTerminal extends SlonConnection {
 }
 
 void main() {
+  testWidgets('Minimizing keeps terminal control, detaching releases it', (
+    tester,
+  ) async {
+    final connection = ConnectedTerminal();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+    expect(connection.connected, isTrue);
+    expect(connection.controlling, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    expect(connection.controlling, isTrue);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.detached);
+    expect(connection.connected, isFalse);
+    expect(connection.controlling, isFalse);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets(
     'Terminal autocorrect follows layout and commits one corrected word',
     (tester) async {

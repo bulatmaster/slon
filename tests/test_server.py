@@ -3,6 +3,7 @@ import io
 import os
 from pathlib import Path
 import pty
+import select
 import subprocess
 import time
 import unittest
@@ -196,8 +197,18 @@ class ServerTest(unittest.TestCase):
             until(lambda: len(server.tmux('list-clients').splitlines()) == 1)
             self.assertIsNone(desktop.poll())
             self.assertIsNone(watch.poll())
-            time.sleep(.2)
-            os.write(keyboard, b'\n')
+            output = bytearray()
+            def waiting_for_mouse():
+                if select.select([keyboard], [], [], 0)[0]:
+                    output.extend(os.read(keyboard, 4096))
+                return b'\x1b[?1000h\x1b[?1006h' in output
+            until(waiting_for_mouse)
+            os.write(keyboard, b'\x1b[<64;80;20M')  # Scroll up.
+            time.sleep(.15)
+            self.assertEqual(server.option('@slon_owner'), 'test-mobile-owner-handoff')
+            os.write(keyboard, b'\x1b[<0;80;')
+            time.sleep(.05)
+            os.write(keyboard, b'20M')
             until(lambda: server.option('@slon_device') == 'desktop')
             mobile.wait(timeout=6)
             self.assertIsNone(desktop.poll())
