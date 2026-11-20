@@ -3,10 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/main.dart';
 
 void main() {
-  testWidgets('SLON displays connection setup and navigation', (tester) async {
+  testWidgets('SNOW displays connection setup and navigation', (tester) async {
     await tester.pumpWidget(const SlonApp());
     await tester.pump();
-    expect(find.text('Твои агенты. Всегда рядом.'), findsOneWidget);
+    expect(find.text('Твои агенты. Всегда рядом.'), findsNothing);
     expect(find.text('Настроить SSH'), findsOneWidget);
     await tester.tap(find.text('Настроить SSH'));
     await tester.pumpAndSettle();

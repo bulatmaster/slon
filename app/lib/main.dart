@@ -1,9 +1,12 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
 import 'dictation.dart';
+import 'terminal_ime.dart';
 import 'terminal_links.dart';
 
 const green = Color(0xff8fbd89);
@@ -53,6 +56,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final connection = widget.connection ?? SlonConnection();
   final scaffold = GlobalKey<ScaffoldState>();
   final terminalView = GlobalKey<TerminalViewState>();
+  final terminalFocus = FocusNode();
+  final terminalScroll = ScrollController();
+  TerminalIme? terminalIme;
   final composer = TextEditingController(), search = TextEditingController();
   late final VoiceDictation voice;
   Future<void> draftWrites = Future<void>.value();
@@ -106,6 +112,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (Platform.isAndroid) {
+      terminalIme = TerminalIme(
+        terminal: connection.terminal,
+        onComposing: (text) {
+          terminalView.currentState?.renderTerminal.composingText = text;
+        },
+        scrollToBottom: () {
+          if (terminalScroll.hasClients) {
+            terminalScroll.jumpTo(terminalScroll.position.maxScrollExtent);
+          }
+        },
+        isKeyboardVisible: () =>
+            mounted && View.of(context).viewInsets.bottom > 0,
+      );
+      terminalFocus.addListener(terminalFocusChanged);
+    }
     composer.addListener(saveDraft);
     restoreDraft();
     voice = VoiceDictation(
@@ -163,12 +185,40 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   void changed() {
     if (!connection.controlling && voice.busy) voice.cancel();
+    if (!connection.controlling) terminalIme?.close();
     if (mounted) setState(() {});
+  }
+
+  void terminalFocusChanged() {
+    if (terminalFocus.hasFocus) return;
+    terminalIme?.flush();
+    terminalIme?.close();
+  }
+
+  void openTerminalKeyboard() {
+    if (!connection.controlling) return;
+    final ime = terminalIme;
+    if (ime == null) {
+      terminalView.currentState?.requestKeyboard();
+    } else {
+      terminalFocus.requestFocus();
+      ime.show();
+    }
+  }
+
+  void closeTerminalKeyboard() {
+    terminalIme?.flush();
+    terminalIme?.close();
+    terminalView.currentState?.closeKeyboard();
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    terminalFocus.removeListener(terminalFocusChanged);
+    terminalIme?.close();
+    terminalFocus.dispose();
+    terminalScroll.dispose();
     connection.removeListener(changed);
     connection.dispose();
     voice.removeListener(voiceChanged);
@@ -192,6 +242,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> act(String action, {String? id, String? name}) async {
+    terminalIme?.flush();
     if (voice.busy) voice.cancel();
     try {
       await connection.act(action, id: id, name: name);
@@ -506,6 +557,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (attaching || voice.busy || !connection.controlling || id == null) {
       return;
     }
+    terminalIme?.flush();
     setState(() => attaching = true);
     try {
       pickingImage = !clipboard;
@@ -537,11 +589,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   void insertDictation() {
     if (composer.text.isEmpty || !connection.controlling || voice.busy) return;
+    terminalIme?.flush();
     connection.terminal.paste(composer.text);
     composer.clear();
   }
 
   void quickKey(String data, String? shifted) {
+    terminalIme?.flush();
     connection.key(shiftPressed ? (shifted ?? data) : data);
     if (shiftPressed) setState(() => shiftPressed = false);
   }
@@ -559,9 +613,65 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       child: Text(label),
     ),
   );
+  Widget connectionAction() {
+    final pending = connection.busy || connection.takingControl;
+    return SingleChildScrollView(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (!pending &&
+              !connection.connected &&
+              connection.message.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Text(connection.message, textAlign: TextAlign.center),
+            ),
+          if (pending) ...[
+            const CircularProgressIndicator(),
+            const SizedBox(height: 16),
+          ],
+          FilledButton(
+            onPressed: pending
+                ? () => connection.disconnect()
+                : connection.connected
+                ? () async {
+                    try {
+                      await connection.takeControl();
+                    } catch (e) {
+                      if (mounted) notice('$e');
+                    }
+                  }
+                : connection.profile == null
+                ? settings
+                : connection.connect,
+            child: Text(
+              pending
+                  ? 'Отменить'
+                  : connection.connected
+                  ? 'Открыть терминал'
+                  : connection.profile == null
+                  ? 'Настроить SSH'
+                  : 'Подключиться',
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final active = connection.current;
+    if (terminalIme?.isComposing == true) {
+      // TerminalView resets its composition overlay when it rebuilds.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          terminalView.currentState?.renderTerminal.composingText =
+              terminalIme?.composingText;
+        }
+      });
+    }
     return Scaffold(
       key: scaffold,
       drawer: drawer(),
@@ -576,12 +686,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
             ),
-            Text(
-              connection.connected
-                  ? (active?['group'] ?? 'Сессии')
-                  : 'SSH · твой рабочий стол',
-              style: const TextStyle(fontSize: 11, color: Colors.white54),
-            ),
+            if (connection.connected)
+              Text(
+                active?['group'] ?? 'Сессии',
+                style: const TextStyle(fontSize: 11, color: Colors.white54),
+              ),
           ],
         ),
         actions: [
@@ -615,11 +724,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       child: TerminalView(
                         connection.terminal,
                         key: terminalView,
+                        focusNode: terminalFocus,
+                        scrollController: terminalScroll,
                         keyboardType: TextInputType.text,
                         onTapUp: (_, cell) async {
                           final url = terminalLinkAt(connection.terminal, cell);
                           if (url != null) {
-                            terminalView.currentState?.closeKeyboard();
+                            closeTerminalKeyboard();
                             try {
                               await const MethodChannel('slon/platform')
                                   .invokeMethod('openUrl', url.toString());
@@ -628,11 +739,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             }
                             return;
                           }
-                          if (connection.connected) {
-                            terminalView.currentState?.requestKeyboard();
-                          }
+                          openTerminalKeyboard();
                         },
                         onKeyEvent: (_, event) {
+                          if (terminalIme?.isComposing == true) {
+                            return KeyEventResult.skipRemainingHandlers;
+                          }
                           if (event is KeyDownEvent &&
                               HardwareKeyboard.instance.isControlPressed &&
                               event.logicalKey == LogicalKeyboardKey.keyV) {
@@ -641,7 +753,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           }
                           return KeyEventResult.ignored;
                         },
-                        hardwareKeyboardOnly: false,
+                        hardwareKeyboardOnly: terminalIme != null,
                         readOnly: !connection.controlling,
                         textStyle: TerminalStyle(
                           fontSize: fontSize,
@@ -656,103 +768,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                   ),
                   if (!connection.controlling)
-                    Center(
-                      child: SingleChildScrollView(
-                        child: Padding(
-                          padding: const EdgeInsets.all(28),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Container(
-                                width: 78,
-                                height: 78,
-                                decoration: BoxDecoration(
-                                  color: const Color(0xff272d28),
-                                  borderRadius: BorderRadius.circular(22),
-                                ),
-                                alignment: Alignment.center,
-                                child: const Text(
-                                  '>S_',
-                                  style: TextStyle(
-                                    color: green,
-                                    fontSize: 27,
-                                    fontFamily: 'monospace',
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 22),
-                              Text(
-                                connection.connected
-                                    ? 'Управление на другом устройстве'
-                                    : 'Твои агенты. Всегда рядом.',
-                                style: const TextStyle(
-                                  fontSize: 22,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                                textAlign: TextAlign.center,
-                              ),
-                              const SizedBox(height: 12),
-                              Text(
-                                connection.message,
-                                maxLines: 6,
-                                overflow: TextOverflow.ellipsis,
-                                textAlign: TextAlign.center,
-                                style: const TextStyle(
-                                  color: Colors.white60,
-                                  height: 1.5,
-                                ),
-                              ),
-                              const SizedBox(height: 26),
-                              FilledButton.icon(
-                                onPressed:
-                                    connection.busy || connection.takingControl
-                                    ? () => connection.disconnect()
-                                    : connection.connected
-                                    ? () async {
-                                        try {
-                                          await connection.takeControl();
-                                        } catch (e) {
-                                          if (mounted) notice('$e');
-                                        }
-                                      }
-                                    : connection.profile == null
-                                    ? settings
-                                    : connection.connect,
-                                icon: connection.busy
-                                    ? const SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                        ),
-                                      )
-                                    : const Icon(Icons.arrow_forward),
-                                label: Text(
-                                  connection.profile == null
-                                      ? 'Настроить SSH'
-                                      : connection.busy ||
-                                            connection.takingControl
-                                      ? 'Отменить подключение'
-                                      : connection.connected
-                                      ? 'Вернуть управление сюда'
-                                      : 'Подключиться',
-                                ),
-                              ),
-                              const SizedBox(height: 14),
-                              const Text(
-                                'Управление перейдёт на телефон.\nВсе запущенные агенты сохранятся.',
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  color: Colors.white38,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
+                    Center(child: connectionAction()),
                 ],
               ),
             ),
@@ -766,8 +782,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     children: [
                       IconButton(
                         tooltip: 'Открыть клавиатуру',
-                        onPressed: () =>
-                            terminalView.currentState?.requestKeyboard(),
+                        onPressed: openTerminalKeyboard,
                         icon: const Icon(Icons.keyboard),
                       ),
                       IconButton(
@@ -907,7 +922,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                     IconButton.filled(
                       tooltip: 'Отправить',
-                      onPressed: voice.busy ? null : () => connection.key('\r'),
+                      onPressed: voice.busy
+                          ? null
+                          : () {
+                              terminalIme?.flush();
+                              connection.key('\r');
+                            },
                       icon: const Icon(Icons.arrow_upward),
                     ),
                   ],

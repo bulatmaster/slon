@@ -5,6 +5,7 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.inputmethod.InputMethodManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -42,6 +43,12 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "slon/platform")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
+                    "isRussianKeyboard" -> {
+                        val subtype = getSystemService(InputMethodManager::class.java)?.currentInputMethodSubtype
+                        @Suppress("DEPRECATION")
+                        val language = subtype?.languageTag?.ifEmpty { subtype.locale }
+                        result.success(language?.substringBefore('-')?.substringBefore('_') == "ru")
+                    }
                     "openUrl" -> {
                         try {
                             val uri = Uri.parse(call.arguments as String)

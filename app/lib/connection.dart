@@ -22,7 +22,7 @@ class SlonConnection extends ChangeNotifier {
   bool takingControl = false;
   String activeDevice = 'unknown', route = '';
   int _terminalGeneration = 0;
-  String message = 'Твои сессии, где бы ты ни был', token = '';
+  String message = '', token = '';
   int _generation = 0;
   bool _disposed = false;
   void emit() {
@@ -224,12 +224,9 @@ class SlonConnection extends ChangeNotifier {
           if (generation != _generation) return;
           try {
             final state = jsonDecode(line);
-            activeDevice = state['device'] ?? 'unknown';
-            if (!controlling) {
-              message = activeDevice == 'desktop'
-                  ? 'Управление на компьютере. Вкладки доступны.'
-                  : 'Управление на другом устройстве.';
-            }
+            final device = state['device'] ?? 'unknown';
+            if (activeDevice == device) return;
+            activeDevice = device;
             emit();
           } catch (_) {}
         }, onError: (_) => _lost(generation));
@@ -288,7 +285,6 @@ class SlonConnection extends ChangeNotifier {
         }
         controlling = false;
         _shell = null;
-        message = 'Управление передано другому устройству. Вкладки доступны.';
         emit();
       }
 
@@ -319,8 +315,7 @@ class SlonConnection extends ChangeNotifier {
   void _lost(int generation) {
     if (generation != _generation) return;
     disconnect(notify: false);
-    message =
-        'Соединение закрыто. Сессии сохранены — можно подключиться снова.';
+    message = 'Соединение прервано.';
     emit();
   }
 
@@ -419,7 +414,7 @@ class SlonConnection extends ChangeNotifier {
     _host = null;
     _jump = null;
     connected = false;
-    message = 'Отключено. Агенты продолжают работать.';
+    message = '';
     if (notify) emit();
   }
 

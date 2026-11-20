@@ -1,7 +1,9 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/main.dart';
 import 'package:slon/connection.dart';
+import 'package:slon/terminal_ime.dart';
 import 'package:xterm/xterm.dart';
 
 class ConnectedTerminal extends SlonConnection {
@@ -14,6 +16,62 @@ class ConnectedTerminal extends SlonConnection {
 }
 
 void main() {
+  testWidgets(
+    'Terminal autocorrect follows layout and commits one corrected word',
+    (tester) async {
+      const platform = MethodChannel('slon/platform');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var russian = false;
+      messenger.setMockMethodCallHandler(platform, (call) async => russian);
+      final output = <String>[];
+      final terminal = Terminal()..onOutput = output.add;
+      final ime = TerminalIme(
+        terminal: terminal,
+        onComposing: (_) {},
+        scrollToBottom: () {},
+        isKeyboardVisible: () => true,
+      );
+      try {
+        await ime.show();
+        expect(tester.testTextInput.setClientArgs?['autocorrect'], false);
+        expect(tester.testTextInput.setClientArgs?['enableSuggestions'], false);
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(text: '  git'),
+        );
+        await tester.pump();
+        expect(output, ['git']);
+
+        russian = true;
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.testTextInput.setClientArgs?['autocorrect'], true);
+        expect(tester.testTextInput.setClientArgs?['enableSuggestions'], true);
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(
+            text: '  првиет',
+            selection: TextSelection.collapsed(offset: 8),
+            composing: TextRange(start: 2, end: 8),
+          ),
+        );
+        await tester.pump();
+        expect(output, ['git']);
+
+        russian = false;
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.testTextInput.setClientArgs?['autocorrect'], true);
+        tester.testTextInput.updateEditingValue(
+          const TextEditingValue(text: '  привет '),
+        );
+        await tester.pump();
+        expect(output, ['git', 'привет ']);
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(tester.testTextInput.setClientArgs?['autocorrect'], false);
+      } finally {
+        ime.close();
+        messenger.setMockMethodCallHandler(platform, null);
+      }
+    },
+  );
+
   testWidgets('Losing terminal control retains sidebar and takeover action', (
     tester,
   ) async {
@@ -37,7 +95,8 @@ void main() {
     connection.controlling = false;
     connection.emit();
     await tester.pump();
-    expect(find.text('Вернуть управление сюда'), findsOneWidget);
+    expect(find.text('Открыть терминал'), findsOneWidget);
+    expect(find.textContaining('Управление'), findsNothing);
     expect(find.byTooltip('Открыть клавиатуру'), findsNothing);
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
