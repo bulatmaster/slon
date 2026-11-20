@@ -17,6 +17,9 @@ class DictationDraft {
   late String lastText;
   bool _finished = false;
   int _wordCount = 0;
+  static final _capitalizedConnector = RegExp(
+    r'(^|[а-яёa-z0-9,]\s)(Но|И|А|Чтобы|Потому|Если|То|Что|Как|Когда|Или|Вот|Даже|Ещё|Так|Там|Тут)(?=\s|$)',
+  );
   void finish() => _finished = true;
   TextEditingValue? apply(String current, String words) {
     if (_finished || current != lastText || words.trim().isEmpty) return null;
@@ -25,13 +28,15 @@ class DictationDraft {
     words = words.trim();
     // Android starts each recognition segment as a new sentence. Only
     // normalize common continuation words, preserving names and acronyms.
-    if (prefix.trim().isNotEmpty &&
-        !RegExp(r'[.!?…]$').hasMatch(prefix.trimRight())) {
-      words = words.replaceFirstMapped(
-        RegExp(r'^(Но|И|А|Чтобы|Потому|Если|То|Что|Как|Когда|Или)(?=\s|$)'),
-        (m) => m[0]!.toLowerCase(),
-      );
-    }
+    final continuesSentence =
+        prefix.trim().isNotEmpty &&
+        !RegExp(r'[.!?…]$').hasMatch(prefix.trimRight());
+    words = words.replaceAllMapped(_capitalizedConnector, (match) {
+      if (match.start == 0 && match[1]!.isEmpty && !continuesSentence) {
+        return match[0]!;
+      }
+      return '${match[1]}${match[2]!.toLowerCase()}';
+    });
     final wordCount = words.split(RegExp(r'\s+')).length;
     if (wordCount < _wordCount) return null;
     _wordCount = wordCount;
@@ -50,13 +55,21 @@ class DictationDraft {
 }
 
 class VoiceDictation extends ChangeNotifier {
-  VoiceDictation(this.text, {required this.onMessage, SpeechToText? recognizer})
-    : speech = recognizer ?? SpeechToText();
+  VoiceDictation(
+    this.text, {
+    required this.onMessage,
+    this.onComplete,
+    SpeechToText? recognizer,
+  }) : speech = recognizer ?? SpeechToText();
+  static const _speechPause = Duration(milliseconds: 2500);
+  static const _finalWait = Duration(seconds: 5);
   final TextEditingController text;
   final void Function(String) onMessage;
+  final void Function()? onComplete;
   final SpeechToText speech;
   bool starting = false, listening = false, recognizing = false;
   bool recording = false, _disposed = false;
+  bool _stopRequested = false;
   Timer? _finalTimer, _restartTimer;
   int _epoch = 0;
   DictationDraft? _draft;
@@ -80,6 +93,10 @@ class VoiceDictation extends ChangeNotifier {
       });
     }
     emit();
+    if (!recording && _stopRequested) {
+      _stopRequested = false;
+      onComplete?.call();
+    }
   }
 
   void awaitFinal() {
@@ -87,9 +104,13 @@ class VoiceDictation extends ChangeNotifier {
     recognizing = true;
     listening = false;
     _finalTimer?.cancel();
-    _finalTimer = Timer(const Duration(seconds: 20), () {
-      onMessage('Служба распознавания не прислала конец фразы. '
-          'Показанный текст сохранён.');
+    _finalTimer = Timer(_finalWait, () {
+      if (!recording) {
+        onMessage(
+          'Служба распознавания не прислала конец фразы. '
+          'Показанный текст сохранён.',
+        );
+      }
       finishRecognition();
     });
     emit();
@@ -98,20 +119,22 @@ class VoiceDictation extends ChangeNotifier {
   Future<void> toggle() async {
     if (busy) {
       recording = false;
+      _stopRequested = true;
       _restartTimer?.cancel();
       if (recognizing) {
         emit();
         return;
       }
       if (!listening) {
-        cancel();
+        finishRecognition();
         return;
       }
       awaitFinal();
+      final epoch = _epoch;
       try {
         await speech.stop();
       } catch (_) {
-        finishRecognition();
+        if (!_disposed && epoch == _epoch) finishRecognition();
       }
       return;
     }
@@ -126,7 +149,8 @@ class VoiceDictation extends ChangeNotifier {
     try {
       final ready = await speech.initialize(
         options: [SpeechToText.androidNoBluetooth],
-        finalTimeout: const Duration(seconds: 20),
+        // This class keeps partial results and owns the final deadline.
+        finalTimeout: Duration.zero,
         onStatus: (status) {
           if (_disposed || !busy) return;
           if (status == SpeechToText.listeningStatus) {
@@ -158,19 +182,14 @@ class VoiceDictation extends ChangeNotifier {
         onMessage('Разреши микрофон и проверь службу распознавания речи.');
         return;
       }
-      final locales = await speech.locales();
-      if (_disposed || epoch != _epoch) return;
-      final russian = locales
-          .where((l) => l.localeId.toLowerCase().startsWith('ru'))
-          .firstOrNull;
       final draft = DictationDraft(text.value);
       _draft = draft;
       listening = true;
       await speech.listen(
         listenOptions: SpeechListenOptions(
-          localeId: russian?.localeId ?? 'ru-RU',
+          localeId: 'ru-RU',
           listenFor: const Duration(minutes: 2),
-          pauseFor: const Duration(seconds: 6),
+          pauseFor: _speechPause,
           partialResults: true,
           autoPunctuation: false,
           listenMode: ListenMode.dictation,
@@ -199,6 +218,7 @@ class VoiceDictation extends ChangeNotifier {
 
   void cancel() {
     recording = false;
+    _stopRequested = false;
     _restartTimer?.cancel();
     _finalTimer?.cancel();
     recognizing = false;

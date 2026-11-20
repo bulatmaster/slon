@@ -61,9 +61,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   TerminalIme? terminalIme;
   final composer = TextEditingController(), search = TextEditingController();
   late final VoiceDictation voice;
+  late final Future<void> draftRestored;
   Future<void> draftWrites = Future<void>.value();
   bool draftEdited = false;
   bool attaching = false;
+  bool insertingDictation = false;
   bool _autoConnectAttempted = false;
   bool _keepConnectionInBackground = false;
   final composerScroll = ScrollController();
@@ -130,16 +132,17 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       );
       terminalFocus.addListener(terminalFocusChanged);
     }
-    composer.addListener(saveDraft);
-    restoreDraft();
     voice = VoiceDictation(
       composer,
+      onComplete: insertDictation,
       onMessage: (message) {
         if (mounted) {
           notice(message);
         }
       },
     )..addListener(voiceChanged);
+    composer.addListener(saveDraft);
+    draftRestored = restoreDraft();
     connection.addListener(changed);
     connection
         .load()
@@ -187,7 +190,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void voiceChanged() {
-    if (!voice.busy) insertDictation();
     if (mounted) setState(() {});
   }
 
@@ -611,11 +613,33 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
-  void insertDictation() {
-    if (composer.text.isEmpty || !connection.controlling || voice.busy) return;
+  Future<void> toggleDictation() async {
+    await draftRestored;
+    if (mounted && connection.controlling && !insertingDictation) {
+      await voice.toggle();
+    }
+  }
+
+  Future<void> insertDictation() async {
+    final id = connection.current?['id'] as String?;
+    final draft = composer.text;
+    if (draft.isEmpty ||
+        !connection.controlling ||
+        voice.busy ||
+        insertingDictation ||
+        id == null) {
+      return;
+    }
     terminalIme?.flush();
-    connection.terminal.paste(composer.text);
-    composer.clear();
+    setState(() => insertingDictation = true);
+    try {
+      await connection.pasteDictation(draft, id);
+      if (mounted && composer.text == draft) composer.clear();
+    } catch (_) {
+      if (mounted) notice('Вставку не удалось подтвердить. Текст сохранён.');
+    } finally {
+      if (mounted) setState(() => insertingDictation = false);
+    }
   }
 
   void quickKey(String data, String? shifted) {
@@ -907,7 +931,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             ),
                           if (!voice.busy && composer.text.isNotEmpty)
                             TextButton(
-                              onPressed: insertDictation,
+                              onPressed: insertingDictation
+                                  ? null
+                                  : insertDictation,
                               child: const Text('Вставить в терминал'),
                             ),
                         ],
@@ -929,9 +955,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       tooltip: voice.listening
                           ? 'Остановить диктовку'
                           : 'Диктовка на русском',
-                      onPressed: voice.recognizing && !voice.recording
+                      onPressed:
+                          insertingDictation ||
+                              (voice.recognizing && !voice.recording)
                           ? null
-                          : voice.toggle,
+                          : toggleDictation,
                       icon: voice.starting || voice.recognizing
                           ? const SizedBox(
                               width: 20,
@@ -946,7 +974,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
                     IconButton.filled(
                       tooltip: 'Отправить',
-                      onPressed: voice.busy
+                      onPressed: voice.busy || insertingDictation
                           ? null
                           : () {
                               terminalIme?.flush();

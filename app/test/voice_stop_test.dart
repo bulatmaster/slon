@@ -40,7 +40,7 @@ class FakeSpeech implements SpeechToText {
 }
 
 void main() {
-  testWidgets('Stop accepts a final result delayed beyond eight seconds', (
+  testWidgets('Stop accepts a final result during the short grace period', (
     tester,
   ) async {
     final text = TextEditingController();
@@ -49,7 +49,7 @@ void main() {
     await voice.toggle();
     speech.words('Начало');
     await voice.toggle();
-    await tester.pump(const Duration(seconds: 10));
+    await tester.pump(const Duration(seconds: 4));
     expect(voice.recognizing, isTrue);
     speech.words('Начало и конец', finalResult: true);
     expect(text.text, 'Начало и конец');
@@ -57,6 +57,64 @@ void main() {
     voice.dispose();
     text.dispose();
   });
+
+  testWidgets('Stop keeps the preview if final words do not arrive in time', (
+    tester,
+  ) async {
+    final text = TextEditingController();
+    final speech = FakeSpeech();
+    final messages = <String>[];
+    final voice = VoiceDictation(
+      text,
+      onMessage: messages.add,
+      recognizer: speech,
+    );
+    await voice.toggle();
+    speech.words('Уже распознано');
+    await voice.toggle();
+    await tester.pump(const Duration(seconds: 5));
+
+    expect(voice.busy, isFalse);
+    expect(text.text, 'Уже распознано');
+    expect(messages, hasLength(1));
+    speech.words('Поздний результат', finalResult: true);
+    expect(text.text, 'Уже распознано');
+    voice.dispose();
+    text.dispose();
+  });
+
+  testWidgets(
+    'Interrupted dictation retains all segments for later insertion',
+    (tester) async {
+      final text = TextEditingController();
+      final speech = FakeSpeech();
+      var completed = false;
+      final voice = VoiceDictation(
+        text,
+        onMessage: (_) {},
+        recognizer: speech,
+        onComplete: () => completed = true,
+      );
+      await voice.toggle();
+      speech.words('Первая фраза', finalResult: true);
+      await tester.pump(const Duration(milliseconds: 400));
+      speech.words('и последняя фраза');
+      voice.cancel();
+      expect(completed, isFalse);
+      expect(text.text, 'Первая фраза и последняя фраза');
+      await voice.toggle();
+      speech.words('появляется Ещё одна');
+      await voice.toggle();
+      speech.words('появляется Ещё одна фраза', finalResult: true);
+      expect(completed, isTrue);
+      expect(
+        text.text,
+        'Первая фраза и последняя фраза появляется ещё одна фраза',
+      );
+      voice.dispose();
+      text.dispose();
+    },
+  );
 
   testWidgets(
     'System finals restart recognition and accumulate segments until Stop',

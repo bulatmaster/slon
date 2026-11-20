@@ -28,11 +28,15 @@ class TerminalIme with TextInputClient {
   Timer? _languageTimer;
   int _generation = 0;
   bool _russian = false;
+  bool _reportedRussian = false;
+  bool _inferredRussian = false;
   bool _checking = false;
-  bool get isComposing => !_value.composing.isCollapsed;
-  String? get composingText => isComposing && _value.isComposingRangeValid
-      ? _value.composing.textInside(_value.text)
-      : null;
+  static final _russianWord = RegExp(r'^[А-Яа-яЁё]+$');
+  String _insertedText(String text) => text.startsWith(_initial.text)
+      ? text.substring(_initial.text.length)
+      : text;
+  bool get isComposing => _value.text.length > _initial.text.length;
+  String? get composingText => isComposing ? _insertedText(_value.text) : null;
 
   Future<bool> _isRussian() async {
     try {
@@ -46,8 +50,9 @@ class TerminalIme with TextInputClient {
 
   Future<void> show() async {
     final generation = ++_generation;
-    final russian = await _isRussian();
+    final reported = await _isRussian();
     if (generation != _generation) return;
+    final russian = _keyboardLanguage(reported);
     if (_connection?.attached != true ||
         (russian != _russian && !isComposing)) {
       _attach(russian);
@@ -59,10 +64,16 @@ class TerminalIme with TextInputClient {
     );
   }
 
-  void _attach(bool russian) {
+  bool _keyboardLanguage(bool reported) {
+    if (reported != _reportedRussian) _inferredRussian = false;
+    _reportedRussian = reported;
+    return reported || _inferredRussian;
+  }
+
+  void _attach(bool russian, {TextEditingValue value = _initial}) {
     if (_connection?.attached == true) _connection!.close();
     _russian = russian;
-    _value = _initial;
+    _value = value;
     _connection = TextInput.attach(
       this,
       TextInputConfiguration(
@@ -72,7 +83,7 @@ class TerminalIme with TextInputClient {
         inputAction: TextInputAction.newline,
         keyboardAppearance: Brightness.dark,
       ),
-    )..setEditingState(_initial);
+    )..setEditingState(value);
   }
 
   Future<void> _checkLayout() async {
@@ -85,14 +96,16 @@ class TerminalIme with TextInputClient {
     final generation = _generation;
     _checking = true;
     try {
-      final russian = await _isRussian();
+      final reported = await _isRussian();
       if (generation == _generation &&
           _connection?.attached == true &&
           isKeyboardVisible() &&
-          !isComposing &&
-          russian != _russian) {
-        _attach(russian);
-        _connection!.show();
+          !isComposing) {
+        final russian = _keyboardLanguage(reported);
+        if (russian != _russian) {
+          _attach(russian);
+          _connection!.show();
+        }
       }
     } finally {
       _checking = false;
@@ -105,6 +118,7 @@ class TerminalIme with TextInputClient {
     _languageTimer = null;
     if (_connection?.attached == true) _connection!.close();
     _connection = null;
+    _inferredRussian = false;
     if (isComposing) onComposing(null);
     _value = _initial;
   }
@@ -120,10 +134,7 @@ class TerminalIme with TextInputClient {
         terminal.keyInput(TerminalKey.backspace);
       }
     } else if (text != _initial.text) {
-      final inserted = text.startsWith(_initial.text)
-          ? text.substring(_initial.text.length)
-          : text;
-      terminal.textInput(inserted.replaceAll('\n', '\r'));
+      terminal.textInput(_insertedText(text).replaceAll('\n', '\r'));
     }
     _value = _initial;
     onComposing(null);
@@ -141,9 +152,29 @@ class TerminalIme with TextInputClient {
   void updateEditingValue(TextEditingValue value) {
     if (_connection?.attached != true || value == _value) return;
     _value = value;
-    final composing = composingText;
-    if (composing != null) {
-      onComposing(composing);
+    final inserted = _insertedText(value.text);
+    final russianWord = _russianWord.hasMatch(inserted);
+    if (russianWord && !_russian) {
+      // Some multilingual keyboards report a Latin subtype while typing Cyrillic.
+      _inferredRussian = true;
+      _attach(true, value: value);
+      _connection!.show();
+    }
+    if (_inferredRussian && RegExp(r'^[A-Za-z]').hasMatch(inserted)) {
+      _inferredRussian = false;
+      _commit();
+      _attach(_reportedRussian);
+      _connection!.show();
+      return;
+    }
+    if (value.text.startsWith(_initial.text) &&
+        (russianWord ||
+            (_russian &&
+                value.isComposingRangeValid &&
+                !value.composing.isCollapsed))) {
+      // Keep the word in the IME buffer even when it sends collapsed ranges
+      // for individual letters, so it can replace the word at the next space.
+      onComposing(inserted);
       scrollToBottom();
     } else {
       _commit();

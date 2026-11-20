@@ -84,7 +84,6 @@ def restore_layout():
         except RuntimeError:
             pass
     option('@slon_zoom', '{}')
-    restore_sidebar_width()
 
 
 def claim_desktop(token):
@@ -108,16 +107,23 @@ def wait_for_desktop_reclaim():
     settings = termios.tcgetattr(0)
     try:
         tty_module.setcbreak(0)
+        # A key meant for a detached agent must not interrupt this wrapper.
+        cbreak = termios.tcgetattr(0)
+        cbreak[3] &= ~termios.ISIG
+        termios.tcsetattr(0, termios.TCSANOW, cbreak)
         # Report mouse presses using SGR coordinates, even outside the text.
         print('\033[?1000h\033[?1006h', end='', flush=True)
         while True:
-            state = control_state()
-            summary = [(r['group'], r['title']) for r in windows()]
-            current = (state['device'], summary)
+            try:
+                state = control_state()
+                summary = [(r['group'], r['title']) for r in windows()]
+                current = (state['device'], summary)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                current = previous or ('unknown', [])
             if current != previous:
                 print('\033[2J\033[H\033[90mSNOW · Управление на другом устройстве\n'
-                      'Щелчок или Enter — вернуть управление · Q — закрыть окно\n')
-                for group, title in summary:
+                      'Щелчок или Enter — вернуть управление\n')
+                for group, title in current[1]:
                     print(f'  {group} / {title}')
                 print('\033[0m', end='', flush=True)
                 previous = current
@@ -125,7 +131,7 @@ def wait_for_desktop_reclaim():
             if not ready:
                 continue
             key = os.read(0, 4096)
-            if not key or key in (b'q', b'Q', b'\x03'):
+            if not key:
                 return False
             if b'\r' in key or b'\n' in key:
                 return True
@@ -142,17 +148,25 @@ def wait_for_desktop_reclaim():
 def desktop():
     """Keep Alacritty open after mobile takeover until desktop input reclaims it."""
     token = 'desktop-' + uuid.uuid4().hex
+    tty = os.ttyname(0)
     while True:
         claim_desktop(token)
+        child = None
         with control_lock():
-            sync_graphical_environment()
-            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION]) if option('@slon_owner') == token else None
+            if option('@slon_owner') == token:
+                sync_graphical_environment()
+                child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION])
         if child:
+            try:
+                restore_sidebar_after_attach(token, tty, child)
+            except (RuntimeError, subprocess.TimeoutExpired):
+                pass  # A sidebar failure shouldn't close the attached client.
             child.wait()
-        if option('@slon_owner') == token:
-            option('@slon_owner', '')
-            option('@slon_device', 'idle')
-            return child.returncode if child else 0
+        with control_lock():
+            if option('@slon_owner') == token:
+                option('@slon_owner', '')
+                option('@slon_device', 'idle')
+                return child.returncode if child else 0
         if not wait_for_desktop_reclaim():
             return 0
 
@@ -291,26 +305,73 @@ def image_upload(request, stream):
     return dict(ok=True)
 
 
+def paste_upload(request, stream):
+    """Queue the complete draft in its original pane before acknowledging it."""
+    token = request.get('token')
+    require_owner(token)
+    size = request.get('size')
+    if type(size) is not int or not 0 < size <= 256 * 1024:
+        raise ValueError('Текст слишком длинный')
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError('Получен неполный текст')
+    if any(ord(char) < 32 and char not in '\n\t' for char in data.decode('utf-8')):
+        raise ValueError('Недопустимый символ в тексте')
+    with control_lock():
+        require_owner(token)
+        row = next((r for r in windows() if r['id'] == request.get('id') and r['active']), None)
+        if row is None:
+            raise ValueError('Вкладка изменилась')
+        name = 'snow-draft-' + uuid.uuid4().hex
+        subprocess.run(['tmux', '-L', SOCKET, 'load-buffer', '-b', name, '-'],
+                       input=data, capture_output=True, check=True, timeout=5)
+        try:
+            tmux('paste-buffer', '-p', '-d', '-b', name, '-t', row['pane'])
+        except RuntimeError:
+            tmux('delete-buffer', '-b', name)
+            raise
+    return dict(ok=True)
+
+
 def save_sidebar_width():
     # Tabby's daemon can adopt phone-constrained widths as its global target.
     # Keep the desktop preference across mobile-to-mobile takeovers as well.
-    width = tmux('show-options', '-gqv', '@tabby_sidebar_width')
-    option('@slon_sidebar_width', width)
+    if not option('@slon_sidebar_width'):
+        width = (tmux('show-options', '-gqv', '@tabby_sidebar_width_desktop') or
+                 tmux('show-options', '-gqv', '@tabby_sidebar_width'))
+        option('@slon_sidebar_width', width)
 
 
 def restore_sidebar_width():
     width = option('@slon_sidebar_width')
     if width.isdigit() and int(width) > 0:
         tmux('set-option', '-g', '@tabby_sidebar_width', width)
+        tmux('set-option', '-g', '@tabby_sidebar_width_desktop', width)
         for line in tmux('list-panes', '-s', '-t', '=' + SESSION,
-                         '-F', '#{pane_id}|#{pane_start_command}').splitlines():
-            pane, _, command = line.partition('|')
-            if 'render sidebar' in command:
+                         '-F', '#{pane_id}|#{window_zoomed_flag}|#{pane_start_command}').splitlines():
+            pane, zoom, command = line.split('|', 2)
+            if zoom != '1' and 'render sidebar' in command:
                 try:
                     tmux('resize-pane', '-t', pane, '-x', width)
                 except RuntimeError:
                     pass  # Sidebar may have been removed during desktop takeover.
     option('@slon_sidebar_width', '')
+
+
+def restore_sidebar_after_attach(token, tty, child):
+    # Resize only after tmux has applied the desktop client's physical size.
+    if not option('@slon_sidebar_width'):
+        return
+    deadline = time.monotonic() + 2
+    while child.poll() is None and time.monotonic() < deadline:
+        with control_lock():
+            if option('@slon_owner') != token:
+                return
+            clients = tmux('list-clients', '-t', '=' + SESSION, '-F', '#{client_tty}').splitlines()
+            if tty in clients:
+                restore_sidebar_width()
+                return
+        time.sleep(.05)
 
 
 def terminal(token):
@@ -376,6 +437,8 @@ def terminal(token):
                 option('@slon_tty', '')
                 option('@slon_device', 'desktop')
                 restore_layout()
+                if tmux('list-clients', '-t', '=' + SESSION):
+                    restore_sidebar_width()
 
 
 def main():
@@ -387,17 +450,18 @@ def main():
         desktop()
     elif len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
-    elif len(args) == 2 and args[0] in ('api', 'image') and len(args[1]) < 10000:
+    elif len(args) == 2 and args[0] in ('api', 'image', 'paste') and len(args[1]) < 10000:
         try:
             request = json.loads(base64.urlsafe_b64decode(args[1]))
-            if args[0] == 'image':
+            if args[0] in ('image', 'paste'):
                 signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(ValueError('Истекло время загрузки')))
-                signal.alarm(90)
-                result = dict(result=image_upload(request, sys.stdin.buffer))
+                signal.alarm(90 if args[0] == 'image' else 8)
+                upload = image_upload if args[0] == 'image' else paste_upload
+                result = dict(result=upload(request, sys.stdin.buffer))
                 signal.alarm(0)
             else:
                 result = dict(result=api(request))
-        except (ValueError, RuntimeError, TypeError, OSError, subprocess.TimeoutExpired) as e:
+        except (ValueError, RuntimeError, TypeError, OSError, subprocess.SubprocessError) as e:
             result = dict(error=str(e))
         print(json.dumps(result, ensure_ascii=False))
     else:

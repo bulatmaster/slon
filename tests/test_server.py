@@ -5,6 +5,7 @@ from pathlib import Path
 import pty
 import select
 import subprocess
+import termios
 import time
 import unittest
 import uuid
@@ -63,6 +64,23 @@ class ServerTest(unittest.TestCase):
             self.assertTrue(result['ok'])
             self.assertEqual(copied, [data])
             calls.assert_any_call('send-keys', '-t', self.first['pane'], 'C-v')
+
+    def test_dictation_queues_the_complete_draft_before_acknowledging(self):
+        words = 'Первая фраза и последние слова'
+        data = words.encode()
+        request = dict(token='test-owner', id=self.first['id'], size=len(data))
+        with self.assertRaises(ValueError):
+            server.paste_upload(request, io.BytesIO(data[:-1]))
+        self.assertTrue(server.paste_upload(request, io.BytesIO(data))['ok'])
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if words in server.tmux('capture-pane', '-p', '-t', self.first['pane']):
+                break
+            time.sleep(.02)
+        else:
+            self.fail('The complete text was not pasted into the pane')
+        with self.assertRaises(ValueError):
+            server.paste_upload(dict(request, id='@999'), io.BytesIO(data))
 
     def test_remote_environment_repaired_for_new_windows(self):
         server.tmux('set-environment', '-u', '-t', 'projects', 'DISPLAY')
@@ -173,8 +191,9 @@ class ServerTest(unittest.TestCase):
         env.pop('SSH_ORIGINAL_COMMAND', None)
         script = str(Path(__file__).parents[1] / 'server/slon.py')
         fds, processes = [], []
-        def launch(args):
+        def launch(args, columns):
             master, slave = pty.openpty()
+            termios.tcsetwinsize(slave, (35, columns))
             fds.extend([master, slave])
             process = subprocess.Popen(['python3', script, *args], stdin=slave,
                 stdout=slave, stderr=slave, env=env, start_new_session=True)
@@ -190,9 +209,12 @@ class ServerTest(unittest.TestCase):
                                  stderr=subprocess.PIPE, env=env)
         processes.append(watch)
         try:
-            desktop, keyboard = launch(['desktop'])
+            desktop, keyboard = launch(['desktop'], columns=160)
             until(lambda: server.option('@slon_device') == 'desktop' and bool(server.tmux('list-clients')))
-            mobile, _ = launch(['terminal', 'test-mobile-owner-handoff'])
+            pane = server.tmux('split-window', '-d', '-h', '-l', '38', '-P', '-F', '#{pane_id}',
+                               'sleep 120 # render sidebar')
+            server.tmux('set-option', '-g', '@tabby_sidebar_width', '38')
+            mobile, _ = launch(['terminal', 'test-mobile-owner-handoff'], columns=32)
             until(lambda: server.option('@slon_owner') == 'test-mobile-owner-handoff')
             until(lambda: len(server.tmux('list-clients').splitlines()) == 1)
             self.assertIsNone(desktop.poll())
@@ -203,6 +225,9 @@ class ServerTest(unittest.TestCase):
                     output.extend(os.read(keyboard, 4096))
                 return b'\x1b[?1000h\x1b[?1006h' in output
             until(waiting_for_mouse)
+            server.tmux('set-option', '-g', '@tabby_sidebar_width', '12')
+            server.tmux('set-option', '-g', '@tabby_sidebar_width_desktop', '12')
+            os.write(keyboard, b'q\x03')
             os.write(keyboard, b'\x1b[<64;80;20M')  # Scroll up.
             time.sleep(.15)
             self.assertEqual(server.option('@slon_owner'), 'test-mobile-owner-handoff')
@@ -214,6 +239,9 @@ class ServerTest(unittest.TestCase):
             self.assertIsNone(desktop.poll())
             self.assertIsNone(watch.poll())
             self.assertTrue(server.windows())
+            until(lambda: not server.option('@slon_sidebar_width'))
+            self.assertEqual(server.tmux('show-options', '-gqv', '@tabby_sidebar_width_desktop'), '38')
+            self.assertEqual(server.tmux('display-message', '-p', '-t', pane, '#{pane_width}'), '38')
         finally:
             for process in processes:
                 if process.poll() is None:

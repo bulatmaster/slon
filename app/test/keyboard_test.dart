@@ -93,6 +93,52 @@ void main() {
     },
   );
 
+  testWidgets('Cyrillic keystrokes without composing ranges keep one word', (
+    tester,
+  ) async {
+    const platform = MethodChannel('slon/platform');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (call) async => false);
+    final output = <String>[];
+    final terminal = Terminal()..onOutput = output.add;
+    final ime = TerminalIme(
+      terminal: terminal,
+      onComposing: (_) {},
+      scrollToBottom: () {},
+      isKeyboardVisible: () => true,
+    );
+    try {
+      await ime.show();
+      for (final word in ['п', 'пр', 'прв', 'првиет']) {
+        tester.testTextInput.updateEditingValue(
+          TextEditingValue(
+            text: '  $word',
+            selection: TextSelection.collapsed(offset: 2 + word.length),
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 350));
+        expect(output, isEmpty);
+        expect(ime.currentTextEditingValue.text, '  $word');
+      }
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], true);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: '  привет '),
+      );
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(output, ['привет ']);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], true);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: '  git'),
+      );
+      await tester.pump();
+      expect(output, ['привет ', 'git']);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], false);
+    } finally {
+      ime.close();
+      messenger.setMockMethodCallHandler(platform, null);
+    }
+  });
+
   testWidgets('Losing terminal control retains sidebar and takeover action', (
     tester,
   ) async {

@@ -362,13 +362,24 @@ class SlonConnection extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> attachImage(Uint8List bytes, String id) async {
+  Future<void> attachImage(Uint8List bytes, String id) =>
+      _upload('image', bytes, id, const Duration(seconds: 95));
+
+  Future<void> pasteDictation(String text, String id) =>
+      _upload('paste', utf8.encode(text), id, const Duration(seconds: 10));
+
+  Future<void> _upload(
+    String command,
+    Uint8List bytes,
+    String id,
+    Duration timeout,
+  ) async {
     final host = _host;
     if (!controlling || host == null) throw StateError('Сначала подключись');
     final metadata = base64Url.encode(
       utf8.encode(jsonEncode({'token': token, 'id': id, 'size': bytes.length})),
     );
-    final upload = await host.execute('image $metadata');
+    final upload = await host.execute('$command $metadata').timeout(timeout);
     try {
       final output = upload.stdout
           .cast<List<int>>()
@@ -376,11 +387,12 @@ class SlonConnection extends ChangeNotifier {
           .join();
       final errors = upload.stderr.drain<void>();
       upload.stdin.add(bytes);
-      await upload.stdin.close();
-      final response = jsonDecode(
-        await output.timeout(const Duration(seconds: 95)),
-      );
-      await errors;
+      final (reply, _, _) = await (
+        output,
+        errors,
+        upload.stdin.close(),
+      ).wait.timeout(timeout);
+      final response = jsonDecode(reply);
       if (response['error'] != null) throw StateError(response['error']);
     } finally {
       upload.close();
