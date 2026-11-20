@@ -362,16 +362,28 @@ class SlonConnection extends ChangeNotifier {
     await refresh();
   }
 
-  Future<void> attachImage(Uint8List bytes, String id) =>
-      _upload('image', bytes, id, const Duration(seconds: 95));
+  Future<void> attachImage(Uint8List bytes, String id) async {
+    await _upload('image', bytes, id, const Duration(seconds: 95));
+  }
 
-  Future<void> pasteDictation(String text, String id) =>
-      _upload('paste', utf8.encode(text), id, const Duration(seconds: 10));
+  Future<void> pasteDictation(String text, String id) async {
+    await _upload('paste', utf8.encode(text), id, const Duration(seconds: 10));
+  }
 
-  Future<void> _upload(
+  Future<String> transcribe(Uint8List recording) async {
+    final data = await _upload(
+      'speech',
+      recording,
+      null,
+      const Duration(seconds: 105),
+    );
+    return data['text'] as String;
+  }
+
+  Future<Map<String, dynamic>> _upload(
     String command,
     Uint8List bytes,
-    String id,
+    String? id,
     Duration timeout,
   ) async {
     final host = _host;
@@ -394,6 +406,7 @@ class SlonConnection extends ChangeNotifier {
       ).wait.timeout(timeout);
       final response = jsonDecode(reply);
       if (response['error'] != null) throw StateError(response['error']);
+      return Map<String, dynamic>.from(response['result']);
     } finally {
       upload.close();
     }

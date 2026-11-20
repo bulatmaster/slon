@@ -3,6 +3,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/main.dart';
 import 'package:slon/connection.dart';
+import 'package:slon/quick_keys.dart';
 import 'package:slon/terminal_ime.dart';
 import 'package:xterm/xterm.dart';
 
@@ -13,6 +14,15 @@ class ConnectedTerminal extends SlonConnection {
   }
   @override
   Future<void> load() async {}
+}
+
+class ToolbarTerminal extends ConnectedTerminal {
+  ToolbarTerminal() {
+    terminal.onOutput = output.add;
+  }
+  final output = <String>[];
+  @override
+  void key(String value) => output.add(value);
 }
 
 void main() {
@@ -169,6 +179,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Test agent'), findsWidgets);
     expect(find.byType(Drawer), findsOneWidget);
+    final rowTitle = find.descendant(
+      of: find.byType(Drawer),
+      matching: find.text('Test agent'),
+    );
+    final row = find.ancestor(of: rowTitle, matching: find.byType(ListTile));
+    expect(tester.getSize(row).height, lessThanOrEqualTo(40));
+    expect(tester.widget<Text>(rowTitle).maxLines, 1);
     await tester.pumpWidget(const SizedBox());
   });
 
@@ -190,5 +207,116 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     expect(tester.testTextInput.isVisible, isTrue);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Phone controls fit in two key rows and one action row', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 620);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final connection = ToolbarTerminal();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    double y(Finder finder) => tester.getCenter(finder).dy;
+    final send = find.byTooltip('Отправить');
+    for (final action in [
+      'Открыть клавиатуру',
+      'Прикрепить изображение',
+      'Диктовка на русском',
+    ]) {
+      expect(y(find.byTooltip(action)), y(send));
+    }
+    expect(y(find.text('Ctrl')), y(find.text('Команды')));
+    expect(y(find.text('←')), greaterThan(y(find.text('Ctrl'))));
+    expect(y(find.text('←')), lessThan(y(send)));
+
+    Future<void> tap(String label) async {
+      await tester.tap(find.text(label));
+      await tester.pump();
+    }
+
+    await tap('Ctrl');
+    await tap('←');
+    await tap('Alt');
+    await tap('→');
+    await tap('Shift');
+    await tap('/');
+    await tap('/');
+    await tap('Shift');
+    await tester.tap(send);
+    await tester.pump();
+    expect(connection.output, [
+      '\x1b[1;5D',
+      '\x1b[1;3C',
+      '?',
+      '/',
+      '\x1b[13;2u',
+    ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Choosing a command inserts it without pressing Enter', (
+    tester,
+  ) async {
+    final connection = ToolbarTerminal();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    connection.terminal.write('\x1b[?2004h');
+    await tester.tap(find.text('Команды'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('/compact'));
+    await tester.pumpAndSettle();
+    const paste = '\x1b[200~/compact\x1b[201~';
+    expect(connection.output, [paste]);
+    await tester.tap(find.byTooltip('Отправить'));
+    await tester.pump();
+    expect(connection.output, [paste, '\r']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('An armed Ctrl consumes a Cyrillic IME key as a shortcut', (
+    tester,
+  ) async {
+    const platform = MethodChannel('slon/platform');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (_) async => true);
+    final output = <String>[];
+    final terminal = Terminal()..onOutput = output.add;
+    var pendingCtrl = true;
+    final ime = TerminalIme(
+      terminal: terminal,
+      onComposing: (_) {},
+      scrollToBottom: () {},
+      isKeyboardVisible: () => true,
+      onShortcutText: (text) {
+        if (!pendingCtrl) return false;
+        pendingCtrl = false;
+        terminal.textInput(modifiedText(text, {QuickModifier.ctrl}));
+        return true;
+      },
+    );
+    try {
+      await ime.show();
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: '  с'),
+      );
+      await tester.pump();
+      expect(output, ['\x03']);
+      expect(ime.composingText, isNull);
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: '  c'),
+      );
+      await tester.pump();
+      expect(output, ['\x03', 'c']);
+    } finally {
+      ime.close();
+      messenger.setMockMethodCallHandler(platform, null);
+    }
   });
 }

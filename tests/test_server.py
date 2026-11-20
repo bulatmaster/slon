@@ -1,5 +1,6 @@
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import pty
@@ -81,6 +82,25 @@ class ServerTest(unittest.TestCase):
             self.fail('The complete text was not pasted into the pane')
         with self.assertRaises(ValueError):
             server.paste_upload(dict(request, id='@999'), io.BytesIO(data))
+
+    def test_recognizer_receives_the_complete_audio_from_the_owner(self):
+        audio = b'\0\0\0\x18ftypM4A recorded audio including the last bytes'
+        request = dict(token='test-owner', size=len(audio))
+        with self.assertRaises(ValueError):
+            server.transcribe_upload(dict(request, token='wrong'), io.BytesIO(audio))
+        with self.assertRaises(ValueError):
+            server.transcribe_upload(request, io.BytesIO(audio[:-1]))
+        response = io.BytesIO(json.dumps({'text': 'Начало и конец'}).encode())
+        original = server.subprocess.run
+        def recognize(args, **kwargs):
+            if args[0].endswith('/vw'):
+                return subprocess.CompletedProcess(args, 0, 'test-token', '')
+            return original(args, **kwargs)
+        with patch.object(server.subprocess, 'run', side_effect=recognize), \
+             patch.object(server, 'urlopen', return_value=response) as upload:
+            self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)),
+                             {'text': 'Начало и конец'})
+            self.assertEqual(upload.call_args.args[0].data, audio)
 
     def test_remote_environment_repaired_for_new_windows(self):
         server.tmux('set-environment', '-u', '-t', 'projects', 'DISPLAY')

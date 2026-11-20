@@ -1,7 +1,9 @@
 package ru.bulat.slon
 
+import android.Manifest
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -14,6 +16,29 @@ import java.io.ByteArrayOutputStream
 
 class MainActivity : FlutterActivity() {
     private var pendingImage: MethodChannel.Result? = null
+    private val dictation by lazy { DictationRecorder(this) }
+    private var pendingMicPermission: MethodChannel.Result? = null
+    private val micPermissionRequest = 82
+
+    private fun dictationCall(result: MethodChannel.Result, action: () -> Any?) {
+        try {
+            result.success(action())
+        } catch (error: Exception) {
+            result.error("dictation", error.message, null)
+        }
+    }
+
+    private fun startDictation(result: MethodChannel.Result) {
+        val permission = Manifest.permission.RECORD_AUDIO
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) {
+            dictationCall(result) { dictation.start(); null }
+        } else if (pendingMicPermission == null) {
+            pendingMicPermission = result
+            requestPermissions(arrayOf(permission), micPermissionRequest)
+        } else {
+            result.error("permission", "Микрофон ещё не разрешён", null)
+        }
+    }
 
     private fun readImage(uri: Uri, result: MethodChannel.Result) {
         Thread {
@@ -76,6 +101,10 @@ class MainActivity : FlutterActivity() {
                         } catch (e: Exception) { result.error("url", "Не удалось открыть ссылку", null) }
                     }
                     "supportDirectory" -> result.success(filesDir.absolutePath)
+                    "startDictation" -> startDictation(result)
+                    "stopDictation" -> dictationCall(result) { dictation.stop() }
+                    "pendingDictationPath" -> result.success(dictation.pendingPath)
+                    "discardDictation" -> dictationCall(result) { dictation.discard(); null }
                     "clipboardImage" -> {
                         val clip = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
                         val uri = if (clip != null && clip.itemCount > 0) clip.getItemAt(0).uri else null
@@ -111,7 +140,22 @@ class MainActivity : FlutterActivity() {
         else result.success(null)
     }
 
+    override fun onRequestPermissionsResult(
+        requestCode: Int, permissions: Array<out String>, grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != micPermissionRequest) return
+        val result = pendingMicPermission ?: return
+        pendingMicPermission = null
+        if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            dictationCall(result) { dictation.start(); null }
+        } else {
+            result.error("permission", "Разреши доступ к микрофону в настройках SLON", null)
+        }
+    }
+
     override fun onDestroy() {
+        runCatching { dictation.stop() }
         stopService(Intent(this, TerminalConnectionService::class.java))
         super.onDestroy()
     }

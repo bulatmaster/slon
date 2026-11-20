@@ -6,6 +6,8 @@ import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
 import 'dictation.dart';
+import 'quick_keys.dart';
+import 'recorded_dictation.dart';
 import 'terminal_ime.dart';
 import 'terminal_links.dart';
 
@@ -60,9 +62,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final terminalScroll = ScrollController();
   TerminalIme? terminalIme;
   final composer = TextEditingController(), search = TextEditingController();
-  late final VoiceDictation voice;
+  late final Dictation voice;
   late final Future<void> draftRestored;
   Future<void> draftWrites = Future<void>.value();
+  Future<void> lastDraftWrite = Future<void>.value();
   bool draftEdited = false;
   bool attaching = false;
   bool insertingDictation = false;
@@ -86,12 +89,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (mounted) setState(() {});
     final value = composer.text;
     // Serialize writes so a slow earlier hypothesis cannot replace newer text.
-    draftWrites = draftWrites
-        .then(
-          (_) =>
-              SlonConnection.storage.write(key: 'composer-draft', value: value),
-        )
-        .catchError((Object _) {});
+    lastDraftWrite = draftWrites.then(
+      (_) => SlonConnection.storage.write(key: 'composer-draft', value: value),
+    );
+    draftWrites = lastDraftWrite.catchError((Object _) {});
   }
 
   Future<void> restoreDraft() async {
@@ -111,7 +112,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final collapsed = <String>{};
   String query = '';
   double fontSize = 12;
-  bool shiftPressed = false;
+  final quickModifiers = <QuickModifier>{};
   @override
   void initState() {
     super.initState();
@@ -129,18 +130,33 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         },
         isKeyboardVisible: () =>
             mounted && View.of(context).viewInsets.bottom > 0,
+        onShortcutText: (text) => inputShortcutText(text),
+        onShortcutKey: (key) {
+          if (quickModifiers.isEmpty) return false;
+          quickKey(key);
+          return true;
+        },
       );
       terminalFocus.addListener(terminalFocusChanged);
     }
-    voice = VoiceDictation(
-      composer,
-      onComplete: insertDictation,
-      onMessage: (message) {
-        if (mounted) {
-          notice(message);
-        }
-      },
-    )..addListener(voiceChanged);
+    void showVoiceMessage(String message) {
+      if (mounted) notice(message);
+    }
+
+    voice = Platform.isAndroid
+        ? RecordedDictation(
+            composer,
+            transcribe: connection.transcribe,
+            onComplete: insertDictation,
+            onMessage: showVoiceMessage,
+            persistDraft: () => lastDraftWrite,
+          )
+        : VoiceDictation(
+            composer,
+            onComplete: insertDictation,
+            onMessage: showVoiceMessage,
+          );
+    voice.addListener(voiceChanged);
     composer.addListener(saveDraft);
     draftRestored = restoreDraft();
     connection.addListener(changed);
@@ -195,7 +211,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   void changed() {
     if (!connection.controlling && voice.busy) voice.cancel();
-    if (!connection.controlling) terminalIme?.close();
+    if (!connection.controlling) {
+      terminalIme?.close();
+      quickModifiers.clear();
+    }
     syncConnectionService();
     if (mounted) setState(() {});
   }
@@ -272,6 +291,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Future<void> act(String action, {String? id, String? name}) async {
     terminalIme?.flush();
+    if (action != 'rename') clearModifiers();
     if (voice.busy) voice.cancel();
     try {
       await connection.act(action, id: id, name: name);
@@ -394,7 +414,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(20, 12, 12, 12),
+              padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
               child: Row(
                 children: [
                   const Text(
@@ -426,12 +446,21 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 controller: search,
                 decoration: const InputDecoration(
                   hintText: 'Найти сессию',
-                  prefixIcon: Icon(Icons.search),
+                  prefixIcon: Icon(Icons.search, size: 19),
+                  prefixIconConstraints: BoxConstraints(
+                    minWidth: 40,
+                    minHeight: 40,
+                  ),
+                  isDense: true,
+                  contentPadding: EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 8,
+                  ),
                 ),
                 onChanged: (v) => setState(() => query = v.toLowerCase()),
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 6),
             Expanded(
               child: ListView(
                 children: [
@@ -456,8 +485,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                               .length;
                           return ListTile(
                             dense: true,
+                            minTileHeight: 34,
+                            minVerticalPadding: 1,
+                            minLeadingWidth: 24,
                             contentPadding: EdgeInsets.only(
-                              left: 12 + depth * 14,
+                              left: 10 + depth.clamp(0, 5) * 12,
                               right: 8,
                             ),
                             leading: Icon(
@@ -469,6 +501,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             horizontalTitleGap: 0,
                             title: Text(
                               group,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: active ? green : Colors.white70,
                                 fontWeight: FontWeight.w600,
@@ -492,16 +526,24 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             query,
                           ))
                             Padding(
-                              padding: const EdgeInsets.fromLTRB(12, 0, 12, 4),
+                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 2),
                               child: Material(
                                 color: row['active'] == true
                                     ? green.withValues(alpha: .18)
                                     : Colors.transparent,
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: BorderRadius.circular(8),
                                 child: ListTile(
+                                  dense: true,
+                                  minTileHeight: 36,
+                                  minVerticalPadding: 1,
+                                  minLeadingWidth: 20,
+                                  horizontalTitleGap: 6,
+                                  contentPadding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                  ),
                                   title: Text(
                                     row['title'],
-                                    maxLines: 2,
+                                    maxLines: 1,
                                     overflow: TextOverflow.ellipsis,
                                     style: TextStyle(
                                       fontSize: 14,
@@ -642,25 +684,110 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
-  void quickKey(String data, String? shifted) {
-    terminalIme?.flush();
-    connection.key(shiftPressed ? (shifted ?? data) : data);
-    if (shiftPressed) setState(() => shiftPressed = false);
+  void clearModifiers() {
+    if (quickModifiers.isNotEmpty) setState(quickModifiers.clear);
   }
 
-  Widget keyButton(String label, String data, {String? shifted}) => Padding(
-    padding: const EdgeInsets.only(right: 5),
-    child: OutlinedButton(
-      style: OutlinedButton.styleFrom(
-        minimumSize: const Size(42, 35),
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        side: const BorderSide(color: Color(0xff393e3a)),
-        foregroundColor: Colors.white70,
-      ),
-      onPressed: connection.controlling ? () => quickKey(data, shifted) : null,
-      child: Text(label),
-    ),
-  );
+  void toggleModifier(QuickModifier modifier) {
+    terminalIme?.flush();
+    setState(() {
+      if (!quickModifiers.remove(modifier)) quickModifiers.add(modifier);
+    });
+  }
+
+  void quickKey(TerminalKey key, {Set<QuickModifier> extra = const {}}) {
+    if (!connection.controlling) return;
+    terminalIme?.flush();
+    final modifiers = {...quickModifiers, ...extra};
+    clearModifiers();
+    final sequence = modifiedKeySequence(key, modifiers);
+    if (sequence != null) {
+      connection.key(sequence);
+    } else {
+      connection.terminal.keyInput(
+        key,
+        ctrl: modifiers.contains(QuickModifier.ctrl),
+        alt: modifiers.contains(QuickModifier.alt),
+        shift: modifiers.contains(QuickModifier.shift),
+      );
+    }
+  }
+
+  bool inputShortcutText(String text, {Set<QuickModifier> extra = const {}}) {
+    if (!connection.controlling ||
+        text.runes.length != 1 ||
+        (quickModifiers.isEmpty && extra.isEmpty)) {
+      return false;
+    }
+    final modifiers = {...quickModifiers, ...extra};
+    clearModifiers();
+    if (modifiers.contains(QuickModifier.ctrl) &&
+        !modifiers.contains(QuickModifier.alt) &&
+        shortcutLetter(text) == 'v') {
+      attachImage(clipboard: true);
+    } else {
+      connection.key(modifiedText(text, modifiers));
+    }
+    return true;
+  }
+
+  void quickText(String text, {bool control = false}) {
+    terminalIme?.flush();
+    if (control) clearModifiers();
+    if (!inputShortcutText(text, extra: {if (control) QuickModifier.ctrl})) {
+      connection.key(text);
+    }
+  }
+
+  static final _hardwareKeys = {
+    LogicalKeyboardKey.enter: TerminalKey.enter,
+    LogicalKeyboardKey.tab: TerminalKey.tab,
+    LogicalKeyboardKey.escape: TerminalKey.escape,
+    LogicalKeyboardKey.backspace: TerminalKey.backspace,
+    LogicalKeyboardKey.delete: TerminalKey.delete,
+    LogicalKeyboardKey.arrowLeft: TerminalKey.arrowLeft,
+    LogicalKeyboardKey.arrowUp: TerminalKey.arrowUp,
+    LogicalKeyboardKey.arrowDown: TerminalKey.arrowDown,
+    LogicalKeyboardKey.arrowRight: TerminalKey.arrowRight,
+    LogicalKeyboardKey.home: TerminalKey.home,
+    LogicalKeyboardKey.end: TerminalKey.end,
+    LogicalKeyboardKey.pageUp: TerminalKey.pageUp,
+    LogicalKeyboardKey.pageDown: TerminalKey.pageDown,
+  };
+
+  KeyEventResult terminalKeyEvent(FocusNode node, KeyEvent event) {
+    if (terminalIme?.isComposing == true) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
+    if (event is! KeyDownEvent || !connection.controlling) {
+      return KeyEventResult.ignored;
+    }
+    final keyboard = HardwareKeyboard.instance;
+    if (keyboard.isControlPressed &&
+        event.logicalKey == LogicalKeyboardKey.keyV) {
+      clearModifiers();
+      attachImage(clipboard: true);
+      return KeyEventResult.handled;
+    }
+    if (quickModifiers.isEmpty) return KeyEventResult.ignored;
+    final extra = {
+      if (keyboard.isControlPressed) QuickModifier.ctrl,
+      if (keyboard.isAltPressed) QuickModifier.alt,
+      if (keyboard.isShiftPressed) QuickModifier.shift,
+    };
+    final key = _hardwareKeys[event.logicalKey];
+    if (key != null) {
+      quickKey(key, extra: extra);
+      return KeyEventResult.handled;
+    }
+    return inputShortcutText(
+          event.character ?? event.logicalKey.keyLabel,
+          extra: extra,
+        )
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
   Widget connectionAction() {
     final pending = connection.busy || connection.takingControl;
     return SingleChildScrollView(
@@ -707,6 +834,144 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       ),
     );
   }
+
+  Widget terminalControls(String? tabId) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      QuickKeys(
+        modifiers: quickModifiers,
+        onModifier: toggleModifier,
+        onKey: quickKey,
+        onText: quickText,
+        onControl: (text) => quickText(text, control: true),
+        onCommand: (command) {
+          if (!connection.controlling || connection.current?['id'] != tabId) {
+            return;
+          }
+          terminalIme?.flush();
+          clearModifiers();
+          connection.terminal.paste(command);
+        },
+        onFontSize: (delta) =>
+            setState(() => fontSize = (fontSize + delta).clamp(8, 22)),
+        onPaste: attaching || voice.busy
+            ? null
+            : () => attachImage(clipboard: true),
+        accent: green,
+      ),
+      if (voice.busy)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+          child: LinearProgressIndicator(
+            color: voice.recognizing ? Colors.amber : green,
+            backgroundColor: const Color(0xff303431),
+            minHeight: 3,
+          ),
+        ),
+      if (voice.busy || voice.hasPendingAudio || composer.text.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  voice.recognizing
+                      ? 'Распознаю последние слова…'
+                      : voice.busy
+                      ? 'Слушаю…'
+                      : voice.hasPendingAudio
+                      ? 'Запись сохранена'
+                      : 'Сохранённая диктовка',
+                  style: const TextStyle(color: Colors.white60),
+                ),
+                if (composer.text.isNotEmpty)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 85),
+                    child: SingleChildScrollView(
+                      controller: composerScroll,
+                      child: Text(composer.text),
+                    ),
+                  ),
+                if (!voice.busy && composer.text.isNotEmpty)
+                  TextButton(
+                    onPressed: insertingDictation ? null : insertDictation,
+                    child: const Text('Вставить в терминал'),
+                  ),
+                if (!voice.busy && voice.hasPendingAudio)
+                  TextButton(
+                    onPressed: voice.discardAudio,
+                    child: const Text('Удалить запись'),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(8, 4, 8, 6),
+        child: Row(
+          children: [
+            IconButton(
+              tooltip: 'Открыть клавиатуру',
+              onPressed: openTerminalKeyboard,
+              icon: const Icon(Icons.keyboard),
+            ),
+            IconButton(
+              tooltip: 'Прикрепить изображение',
+              onPressed: attaching || voice.busy ? null : () => attachImage(),
+              icon: attaching
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.add_photo_alternate_outlined),
+            ),
+            const Spacer(),
+            IconButton.filledTonal(
+              style: IconButton.styleFrom(
+                minimumSize: const Size(56, 56),
+                maximumSize: const Size(56, 56),
+                backgroundColor: voice.busy ? green : const Color(0xff303431),
+                foregroundColor: voice.busy ? background : Colors.white70,
+              ),
+              iconSize: 32,
+              tooltip: voice.listening
+                  ? 'Остановить диктовку'
+                  : voice.hasPendingAudio && !voice.busy
+                  ? 'Повторить распознавание'
+                  : 'Диктовка на русском',
+              onPressed:
+                  insertingDictation || (voice.recognizing && !voice.recording)
+                  ? null
+                  : toggleDictation,
+              icon: voice.starting || voice.recognizing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      voice.recording
+                          ? Icons.stop_rounded
+                          : voice.hasPendingAudio
+                          ? Icons.refresh
+                          : Icons.mic_none,
+                    ),
+            ),
+            const SizedBox(width: 8),
+            IconButton.filled(
+              tooltip: 'Отправить',
+              onPressed: voice.busy || insertingDictation
+                  ? null
+                  : () => quickKey(TerminalKey.enter),
+              icon: const Icon(Icons.arrow_upward),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -759,234 +1024,73 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       ),
       body: SafeArea(
         top: false,
-        child: Column(
-          children: [
-            Expanded(
-              child: Stack(
-                children: [
-                  Positioned.fill(
-                    child: Opacity(
-                      opacity: connection.controlling
-                          ? (active?['sleeping'] == true ? .4 : 1)
-                          : .18,
-                      child: TerminalView(
-                        connection.terminal,
-                        key: terminalView,
-                        focusNode: terminalFocus,
-                        scrollController: terminalScroll,
-                        keyboardType: TextInputType.text,
-                        onTapUp: (_, cell) async {
-                          final url = terminalLinkAt(connection.terminal, cell);
-                          if (url != null) {
-                            closeTerminalKeyboard();
-                            try {
-                              await const MethodChannel('slon/platform')
-                                  .invokeMethod('openUrl', url.toString());
-                            } catch (_) {
-                              if (mounted) notice('Не удалось открыть ссылку');
-                            }
-                            return;
-                          }
-                          openTerminalKeyboard();
-                        },
-                        onKeyEvent: (_, event) {
-                          if (terminalIme?.isComposing == true) {
-                            return KeyEventResult.skipRemainingHandlers;
-                          }
-                          if (event is KeyDownEvent &&
-                              HardwareKeyboard.instance.isControlPressed &&
-                              event.logicalKey == LogicalKeyboardKey.keyV) {
-                            attachImage(clipboard: true);
-                            return KeyEventResult.handled;
-                          }
-                          return KeyEventResult.ignored;
-                        },
-                        hardwareKeyboardOnly: terminalIme != null,
-                        readOnly: !connection.controlling,
-                        textStyle: TerminalStyle(
-                          fontSize: fontSize,
-                          fontFamily: 'monospace',
-                        ),
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
-                        ),
-                        theme: TerminalThemes.defaultTheme,
-                      ),
-                    ),
-                  ),
-                  if (!connection.controlling)
-                    Center(child: connectionAction()),
-                ],
-              ),
-            ),
-            if (connection.controlling) ...[
-              Container(
-                color: background,
-                padding: const EdgeInsets.fromLTRB(10, 5, 10, 0),
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      IconButton(
-                        tooltip: 'Открыть клавиатуру',
-                        onPressed: openTerminalKeyboard,
-                        icon: const Icon(Icons.keyboard),
-                      ),
-                      IconButton(
-                        tooltip: 'Прикрепить изображение',
-                        onPressed: attaching || voice.busy
-                            ? null
-                            : () => attachImage(),
-                        icon: const Icon(Icons.add_photo_alternate_outlined),
-                      ),
-                      OutlinedButton(
-                        onPressed: attaching || voice.busy
-                            ? null
-                            : () => attachImage(clipboard: true),
-                        child: Text(attaching ? 'Загрузка…' : 'Ctrl V'),
-                      ),
-                      const SizedBox(width: 5),
-                      keyButton('Esc', '\x1b'),
-                      Padding(
-                        padding: const EdgeInsets.only(right: 5),
-                        child: OutlinedButton(
-                          style: OutlinedButton.styleFrom(
-                            minimumSize: const Size(42, 35),
-                            padding: const EdgeInsets.symmetric(horizontal: 10),
-                            backgroundColor: shiftPressed ? green : null,
-                            foregroundColor: shiftPressed
-                                ? background
-                                : Colors.white70,
-                          ),
-                          onPressed: () =>
-                              setState(() => shiftPressed = !shiftPressed),
-                          child: Text(shiftPressed ? 'Shift ✓' : 'Shift'),
-                        ),
-                      ),
-                      keyButton('Tab', '\t', shifted: '\x1b[Z'),
-                      keyButton('/', '/', shifted: '?'),
-                      keyButton('Пробел', ' '),
-                      keyButton('↑', '\x1b[A', shifted: '\x1b[1;2A'),
-                      keyButton('↓', '\x1b[B', shifted: '\x1b[1;2B'),
-                      keyButton('←', '\x1b[D', shifted: '\x1b[1;2D'),
-                      keyButton('→', '\x1b[C', shifted: '\x1b[1;2C'),
-                      keyButton('Enter', '\r', shifted: '\x1b[13;2u'),
-                      keyButton('Ctrl C', '\x03'),
-                      IconButton(
-                        tooltip: 'Уменьшить шрифт',
-                        onPressed: () => setState(
-                          () => fontSize = (fontSize - 1).clamp(8, 22),
-                        ),
-                        icon: const Icon(Icons.text_decrease, size: 20),
-                      ),
-                      IconButton(
-                        tooltip: 'Увеличить шрифт',
-                        onPressed: () => setState(
-                          () => fontSize = (fontSize + 1).clamp(8, 22),
-                        ),
-                        icon: const Icon(Icons.text_increase, size: 20),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              if (voice.busy)
-                Padding(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 4,
-                  ),
-                  child: LinearProgressIndicator(
-                    color: voice.recognizing ? Colors.amber : green,
-                    backgroundColor: const Color(0xff303431),
-                    minHeight: 3,
-                  ),
-                ),
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 5, 10, 10),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.end,
+        child: LayoutBuilder(
+          builder: (_, space) => Column(
+            children: [
+              Expanded(
+                child: Stack(
                   children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          if (voice.busy || composer.text.isNotEmpty)
-                            Text(
-                              voice.recognizing
-                                  ? 'Распознаю последние слова…'
-                                  : voice.busy
-                                  ? 'Слушаю…'
-                                  : 'Сохранённая диктовка',
-                              style: const TextStyle(color: Colors.white60),
-                            ),
-                          if (composer.text.isNotEmpty)
-                            ConstrainedBox(
-                              constraints: const BoxConstraints(maxHeight: 85),
-                              child: SingleChildScrollView(
-                                controller: composerScroll,
-                                child: Text(composer.text),
-                              ),
-                            ),
-                          if (!voice.busy && composer.text.isNotEmpty)
-                            TextButton(
-                              onPressed: insertingDictation
-                                  ? null
-                                  : insertDictation,
-                              child: const Text('Вставить в терминал'),
-                            ),
-                        ],
+                    Positioned.fill(
+                      child: Opacity(
+                        opacity: connection.controlling
+                            ? (active?['sleeping'] == true ? .4 : 1)
+                            : .18,
+                        child: TerminalView(
+                          connection.terminal,
+                          key: terminalView,
+                          focusNode: terminalFocus,
+                          scrollController: terminalScroll,
+                          keyboardType: TextInputType.text,
+                          onTapUp: (_, cell) async {
+                            final url = terminalLinkAt(
+                              connection.terminal,
+                              cell,
+                            );
+                            if (url != null) {
+                              closeTerminalKeyboard();
+                              try {
+                                await const MethodChannel('slon/platform')
+                                    .invokeMethod('openUrl', url.toString());
+                              } catch (_) {
+                                if (mounted) {
+                                  notice('Не удалось открыть ссылку');
+                                }
+                              }
+                              return;
+                            }
+                            openTerminalKeyboard();
+                          },
+                          onKeyEvent: terminalKeyEvent,
+                          hardwareKeyboardOnly: terminalIme != null,
+                          readOnly: !connection.controlling,
+                          textStyle: TerminalStyle(
+                            fontSize: fontSize,
+                            fontFamily: 'monospace',
+                          ),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 6,
+                          ),
+                          theme: TerminalThemes.defaultTheme,
+                        ),
                       ),
                     ),
-                    const SizedBox(width: 8),
-                    IconButton.filledTonal(
-                      style: IconButton.styleFrom(
-                        minimumSize: const Size(56, 56),
-                        maximumSize: const Size(56, 56),
-                        backgroundColor: voice.busy
-                            ? green
-                            : const Color(0xff303431),
-                        foregroundColor: voice.busy
-                            ? background
-                            : Colors.white70,
-                      ),
-                      iconSize: 32,
-                      tooltip: voice.listening
-                          ? 'Остановить диктовку'
-                          : 'Диктовка на русском',
-                      onPressed:
-                          insertingDictation ||
-                              (voice.recognizing && !voice.recording)
-                          ? null
-                          : toggleDictation,
-                      icon: voice.starting || voice.recognizing
-                          ? const SizedBox(
-                              width: 20,
-                              height: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Icon(
-                              voice.recording
-                                  ? Icons.stop_rounded
-                                  : Icons.mic_none,
-                            ),
-                    ),
-                    IconButton.filled(
-                      tooltip: 'Отправить',
-                      onPressed: voice.busy || insertingDictation
-                          ? null
-                          : () {
-                              terminalIme?.flush();
-                              connection.key('\r');
-                            },
-                      icon: const Icon(Icons.arrow_upward),
-                    ),
+                    if (!connection.controlling)
+                      Center(child: connectionAction()),
                   ],
                 ),
               ),
+              if (connection.controlling)
+                ConstrainedBox(
+                  constraints: BoxConstraints(
+                    maxHeight: (space.maxHeight - 40).clamp(0, space.maxHeight),
+                  ),
+                  child: SingleChildScrollView(
+                    child: terminalControls(active?['id'] as String?),
+                  ),
+                ),
             ],
-          ],
+          ),
         ),
       ),
     );

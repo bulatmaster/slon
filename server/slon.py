@@ -17,6 +17,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.request import Request, urlopen
 
 SOCKET = os.environ.get('SLON_SOCKET', 'agent-terminal')
 SESSION = os.environ.get('SLON_SESSION', 'projects')
@@ -333,6 +334,35 @@ def paste_upload(request, stream):
     return dict(ok=True)
 
 
+def transcribe_upload(request, stream):
+    require_owner(request.get('token'))
+    size = request.get('size')
+    if type(size) is not int or not 8 < size <= 40 * 1024 * 1024:
+        raise ValueError('Недопустимый размер записи')
+    audio = stream.read(size)
+    if len(audio) != size or audio[4:8] != b'ftyp':
+        raise ValueError('Получена неполная или повреждённая запись')
+    try:
+        token = subprocess.run(
+            [str(Path.home() / '.local/bin/vw'), 'get',
+             'ASR API (asr.turbodesk.ru) — токен', '--stdout'],
+            capture_output=True, text=True, check=True, timeout=12
+        ).stdout.strip()
+        if not token:
+            raise ValueError('Пустой токен')
+        call = Request('https://asr.turbodesk.ru/v1/transcribe', data=audio, headers={
+            'Authorization': 'Bearer ' + token,
+            'Content-Type': 'audio/mp4',
+        })
+        with urlopen(call, timeout=75) as response:
+            transcript = json.load(response).get('text', '')
+    except (OSError, subprocess.SubprocessError, ValueError) as error:
+        raise RuntimeError('Служба распознавания недоступна') from error
+    if not isinstance(transcript, str) or not transcript.strip():
+        raise ValueError('Речь в записи не распознана')
+    return dict(text=transcript.strip())
+
+
 def save_sidebar_width():
     # Tabby's daemon can adopt phone-constrained widths as its global target.
     # Keep the desktop preference across mobile-to-mobile takeovers as well.
@@ -450,13 +480,17 @@ def main():
         desktop()
     elif len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
-    elif len(args) == 2 and args[0] in ('api', 'image', 'paste') and len(args[1]) < 10000:
+    elif len(args) == 2 and args[0] in ('api', 'image', 'paste', 'speech') and len(args[1]) < 10000:
         try:
             request = json.loads(base64.urlsafe_b64decode(args[1]))
-            if args[0] in ('image', 'paste'):
+            if args[0] != 'api':
                 signal.signal(signal.SIGALRM, lambda *_: (_ for _ in ()).throw(ValueError('Истекло время загрузки')))
-                signal.alarm(90 if args[0] == 'image' else 8)
-                upload = image_upload if args[0] == 'image' else paste_upload
+                upload, timeout = {
+                    'image': (image_upload, 90),
+                    'paste': (paste_upload, 8),
+                    'speech': (transcribe_upload, 100),
+                }[args[0]]
+                signal.alarm(timeout)
                 result = dict(result=upload(request, sys.stdin.buffer))
                 signal.alarm(0)
             else:

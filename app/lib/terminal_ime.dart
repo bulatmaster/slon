@@ -10,12 +10,16 @@ class TerminalIme with TextInputClient {
     required this.onComposing,
     required this.scrollToBottom,
     required this.isKeyboardVisible,
+    this.onShortcutText,
+    this.onShortcutKey,
   });
 
   final Terminal terminal;
   final void Function(String?) onComposing;
   final void Function() scrollToBottom;
   final bool Function() isKeyboardVisible;
+  final bool Function(String)? onShortcutText;
+  final bool Function(TerminalKey)? onShortcutKey;
   static const _platform = MethodChannel('slon/platform');
   // The prefix lets IMEs that send text deletions instead of Backspace
   // delete from the terminal even when there's no word being composed.
@@ -151,8 +155,16 @@ class TerminalIme with TextInputClient {
   @override
   void updateEditingValue(TextEditingValue value) {
     if (_connection?.attached != true || value == _value) return;
-    _value = value;
     final inserted = _insertedText(value.text);
+    if (!isComposing &&
+        ((value.text.startsWith(_initial.text) &&
+                onShortcutText?.call(inserted) == true) ||
+            (value.text == ' ' &&
+                onShortcutKey?.call(TerminalKey.backspace) == true))) {
+      _connection?.setEditingState(_initial);
+      return;
+    }
+    _value = value;
     final russianWord = _russianWord.hasMatch(inserted);
     if (russianWord && !_russian) {
       // Some multilingual keyboards report a Latin subtype while typing Cyrillic.
@@ -185,7 +197,9 @@ class TerminalIme with TextInputClient {
   void performAction(TextInputAction action) {
     if (action == TextInputAction.newline || action == TextInputAction.done) {
       flush();
-      terminal.keyInput(TerminalKey.enter);
+      if (onShortcutKey?.call(TerminalKey.enter) != true) {
+        terminal.keyInput(TerminalKey.enter);
+      }
       scrollToBottom();
     }
   }

@@ -54,7 +54,19 @@ class DictationDraft {
   }
 }
 
-class VoiceDictation extends ChangeNotifier {
+abstract class Dictation extends ChangeNotifier {
+  bool get busy;
+  bool get starting;
+  bool get listening;
+  bool get recognizing;
+  bool get recording;
+  bool get hasPendingAudio => false;
+  Future<void> discardAudio() async {}
+  Future<void> toggle();
+  void cancel();
+}
+
+class VoiceDictation extends Dictation {
   VoiceDictation(
     this.text, {
     required this.onMessage,
@@ -67,12 +79,16 @@ class VoiceDictation extends ChangeNotifier {
   final void Function(String) onMessage;
   final void Function()? onComplete;
   final SpeechToText speech;
+  @override
   bool starting = false, listening = false, recognizing = false;
-  bool recording = false, _disposed = false;
+  @override
+  bool recording = false;
+  bool _disposed = false;
   bool _stopRequested = false;
   Timer? _finalTimer, _restartTimer;
   int _epoch = 0;
   DictationDraft? _draft;
+  @override
   bool get busy => recording || starting || listening || recognizing;
 
   void emit() {
@@ -116,6 +132,7 @@ class VoiceDictation extends ChangeNotifier {
     emit();
   }
 
+  @override
   Future<void> toggle() async {
     if (busy) {
       recording = false;
@@ -216,6 +233,7 @@ class VoiceDictation extends ChangeNotifier {
     }
   }
 
+  @override
   void cancel() {
     recording = false;
     _stopRequested = false;
