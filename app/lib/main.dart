@@ -396,6 +396,137 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (action != null && mounted) await edit(row, action);
   }
 
+  Widget drawerProject(
+    String group,
+    List<Map<String, dynamic>> rows,
+    Map<String, List<Map<String, dynamic>>> groups,
+  ) {
+    final active = rows.any((row) => row['active'] == true);
+    final expanded = !collapsed.contains(group);
+    final path = '${rows.first['path']}';
+    final depth = groups.entries
+        .where(
+          (entry) =>
+              entry.key != group &&
+              path.startsWith('${entry.value.first['path']}/'),
+        )
+        .length;
+    final indent = depth.clamp(0, 5) * 10.0;
+    final headerColor = active ? green : const Color(0xffdedfdc);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: EdgeInsetsDirectional.fromSTEB(8 + indent, 5, 8, 2),
+          child: Material(
+            color: active ? const Color(0xff303b31) : const Color(0xff2c302d),
+            borderRadius: BorderRadius.circular(7),
+            child: Semantics(
+              header: true,
+              expanded: expanded,
+              child: ListTile(
+                dense: true,
+                minTileHeight: 34,
+                minVerticalPadding: 1,
+                minLeadingWidth: 19,
+                horizontalTitleGap: 7,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                leading: Icon(
+                  expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
+                  color: headerColor,
+                  size: 17,
+                ),
+                title: Text(
+                  group,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13,
+                    color: headerColor,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                trailing: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      '${rows.length}',
+                      style: const TextStyle(
+                        fontSize: 11,
+                        color: Colors.white54,
+                      ),
+                    ),
+                    const SizedBox(width: 7),
+                    Icon(
+                      expanded ? Icons.expand_more : Icons.chevron_right,
+                      color: headerColor,
+                      size: 16,
+                    ),
+                  ],
+                ),
+                onTap: () => setState(() {
+                  if (!collapsed.remove(group)) collapsed.add(group);
+                }),
+              ),
+            ),
+          ),
+        ),
+        if (expanded || query.isNotEmpty)
+          for (final row in rows)
+            if ('${row['title']} $group'.toLowerCase().contains(query))
+              drawerSession(row, indent),
+      ],
+    );
+  }
+
+  Widget drawerSession(Map<String, dynamic> row, double indent) => Padding(
+    padding: EdgeInsetsDirectional.fromSTEB(48 + indent, 0, 8, 2),
+    child: Material(
+      color: row['active'] == true
+          ? green.withValues(alpha: .18)
+          : Colors.transparent,
+      borderRadius: BorderRadius.circular(7),
+      child: ListTile(
+        dense: true,
+        minTileHeight: 36,
+        minVerticalPadding: 1,
+        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+        title: Text(
+          row['title'],
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 14,
+            color: row['active'] == true
+                ? green
+                : Colors.white.withValues(
+                    alpha: row['sleeping'] == true ? .4 : .85,
+                  ),
+          ),
+        ),
+        trailing: row['bell'] == true
+            ? const Icon(
+                Icons.notifications_active,
+                semanticLabel: 'Требует внимания',
+                color: Color(0xffebc46b),
+                size: 16,
+              )
+            : null,
+        onLongPress: () => contextMenu(row),
+        onTap: connection.connected
+            ? () async {
+                await act('select', id: row['id']);
+                if (mounted) {
+                  scaffold.currentState?.closeDrawer();
+                  FocusScope.of(context).unfocus();
+                }
+              }
+            : null,
+      ),
+    ),
+  );
+
   Widget drawer() {
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final row in connection.windows) {
@@ -468,116 +599,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     if (groups[group]!.any(
                       (r) =>
                           '${r['title']} $group'.toLowerCase().contains(query),
-                    )) ...[
-                      Builder(
-                        builder: (_) {
-                          final rows = groups[group]!;
-                          final active = rows.any((r) => r['active'] == true);
-                          final path = '${rows.first['path']}';
-                          final depth = names
-                              .where(
-                                (g) =>
-                                    g != group &&
-                                    path.startsWith(
-                                      '${groups[g]!.first['path']}/',
-                                    ),
-                              )
-                              .length;
-                          return ListTile(
-                            dense: true,
-                            minTileHeight: 34,
-                            minVerticalPadding: 1,
-                            minLeadingWidth: 24,
-                            contentPadding: EdgeInsets.only(
-                              left: 10 + depth.clamp(0, 5) * 12,
-                              right: 8,
-                            ),
-                            leading: Icon(
-                              collapsed.contains(group)
-                                  ? Icons.chevron_right
-                                  : Icons.expand_more,
-                              size: 20,
-                            ),
-                            horizontalTitleGap: 0,
-                            title: Text(
-                              group,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: active ? green : Colors.white70,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                            trailing: Text(
-                              '${rows.length}',
-                              style: const TextStyle(color: Colors.white38),
-                            ),
-                            onTap: () => setState(() {
-                              collapsed.contains(group)
-                                  ? collapsed.remove(group)
-                                  : collapsed.add(group);
-                            }),
-                          );
-                        },
-                      ),
-                      if (!collapsed.contains(group) || query.isNotEmpty)
-                        for (final row in groups[group]!)
-                          if ('${row['title']} $group'.toLowerCase().contains(
-                            query,
-                          ))
-                            Padding(
-                              padding: const EdgeInsets.fromLTRB(10, 0, 10, 2),
-                              child: Material(
-                                color: row['active'] == true
-                                    ? green.withValues(alpha: .18)
-                                    : Colors.transparent,
-                                borderRadius: BorderRadius.circular(8),
-                                child: ListTile(
-                                  dense: true,
-                                  minTileHeight: 36,
-                                  minVerticalPadding: 1,
-                                  minLeadingWidth: 20,
-                                  horizontalTitleGap: 6,
-                                  contentPadding: const EdgeInsets.symmetric(
-                                    horizontal: 10,
-                                  ),
-                                  title: Text(
-                                    row['title'],
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 14,
-                                      color: row['active'] == true
-                                          ? green
-                                          : Colors.white.withValues(
-                                              alpha: row['sleeping'] == true
-                                                  ? .4
-                                                  : .85,
-                                            ),
-                                    ),
-                                  ),
-                                  leading: row['bell'] == true
-                                      ? const Icon(
-                                          Icons.notifications_active,
-                                          color: Color(0xffebc46b),
-                                          size: 18,
-                                        )
-                                      : null,
-                                  onLongPress: () => contextMenu(row),
-                                  onTap: connection.connected
-                                      ? () async {
-                                          await act('select', id: row['id']);
-                                          if (mounted) {
-                                            scaffold.currentState
-                                                ?.closeDrawer();
-                                            FocusScope.of(context).unfocus();
-                                          }
-                                        }
-                                      : null,
-                                ),
-                              ),
-                            ),
-                    ],
+                    ))
+                      drawerProject(group, groups[group]!, groups),
                   if (groups.isEmpty)
                     const Padding(
                       padding: EdgeInsets.all(24),

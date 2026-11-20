@@ -152,6 +152,10 @@ void main() {
   testWidgets('Losing terminal control retains sidebar and takeover action', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 700);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final connection = ConnectedTerminal();
     connection.profile = {};
     connection.windows = [
@@ -162,6 +166,15 @@ void main() {
         'path': '/test',
         'active': true,
         'bell': false,
+        'sleeping': false,
+      },
+      {
+        'id': '@2',
+        'title': 'Another agent',
+        'group': 'Test project',
+        'path': '/test',
+        'active': false,
+        'bell': true,
         'sleeping': false,
       },
     ];
@@ -186,6 +199,26 @@ void main() {
     final row = find.ancestor(of: rowTitle, matching: find.byType(ListTile));
     expect(tester.getSize(row).height, lessThanOrEqualTo(40));
     expect(tester.widget<Text>(rowTitle).maxLines, 1);
+    final group = find.descendant(
+      of: find.byType(Drawer),
+      matching: find.text('Test project'),
+    );
+    final ringTitle = find.text('Another agent');
+    final bell = find.byIcon(Icons.notifications_active);
+    expect(find.byIcon(Icons.folder_open_outlined), findsOneWidget);
+    expect(
+      tester.getTopLeft(rowTitle).dx - tester.getTopLeft(group).dx,
+      greaterThanOrEqualTo(12),
+    );
+    expect(tester.getTopLeft(ringTitle).dx, tester.getTopLeft(rowTitle).dx);
+    expect(
+      tester.getTopLeft(bell).dx,
+      greaterThan(tester.getTopRight(ringTitle).dx),
+    );
+    await tester.tap(group);
+    await tester.pumpAndSettle();
+    expect(rowTitle, findsNothing);
+    expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
   });
 
