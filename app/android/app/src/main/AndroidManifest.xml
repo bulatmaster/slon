@@ -4,7 +4,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <application
-        android:label="SNOW"
+        android:label="SLON"
         android:allowBackup="false"
         android:name="${applicationName}"
         android:icon="@drawable/slon_icon">
@@ -37,7 +37,7 @@
             android:stopWithTask="true">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Keep the user's active interactive SSH terminal connected while SNOW is minimized."/>
+                android:value="Keep the user's active interactive SSH terminal connected while SLON is minimized."/>
         </service>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->

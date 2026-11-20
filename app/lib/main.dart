@@ -18,7 +18,7 @@ class SlonApp extends StatelessWidget {
   const SlonApp({super.key});
   @override
   Widget build(BuildContext context) => MaterialApp(
-    title: 'SNOW',
+    title: 'SLON',
     debugShowCheckedModeBanner: false,
     theme: ThemeData(
       brightness: Brightness.dark,
@@ -210,7 +210,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       await const MethodChannel('slon/platform')
           .invokeMethod<void>('keepConnectionInBackground', keepAlive);
     } on PlatformException catch (e) {
-      debugPrint('SNOW: $e');
+      debugPrint('SLON: $e');
       if (_keepConnectionInBackground == keepAlive) {
         _keepConnectionInBackground = !keepAlive;
       }
@@ -408,7 +408,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   ),
                   const SizedBox(width: 12),
                   const Text(
-                    'SNOW',
+                    'SLON',
                     style: TextStyle(fontSize: 19, letterSpacing: 3),
                   ),
                   const Spacer(),
@@ -729,7 +729,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              active?['title'] ?? 'SNOW',
+              active?['title'] ?? 'SLON',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
@@ -1004,7 +1004,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
   final fields = <String, TextEditingController>{};
   final labels = const {
     'localHost': 'Локальный адрес ноутбука (пусто — только сервер)',
-    'localPort': 'Локальный порт SNOW',
+    'localPort': 'Локальный порт SLON',
     'host': 'Адрес ноутбука (из сервера-посредника)',
     'port': 'Порт ноутбука',
     'user': 'Пользователь ноутбука',

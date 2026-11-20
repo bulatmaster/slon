@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""SNOW's restricted SSH endpoint. No network listener and no shell RPC."""
+"""SLON's restricted SSH endpoint. No network listener and no shell RPC."""
 import base64
 import fcntl
 import select
@@ -121,7 +121,7 @@ def wait_for_desktop_reclaim():
             except (RuntimeError, subprocess.TimeoutExpired):
                 current = previous or ('unknown', [])
             if current != previous:
-                print('\033[2J\033[H\033[90mSNOW · Управление на другом устройстве\n'
+                print('\033[2J\033[H\033[90mSLON · Управление на другом устройстве\n'
                       'Щелчок или Enter — вернуть управление\n')
                 for group, title in current[1]:
                     print(f'  {group} / {title}')
@@ -322,7 +322,7 @@ def paste_upload(request, stream):
         row = next((r for r in windows() if r['id'] == request.get('id') and r['active']), None)
         if row is None:
             raise ValueError('Вкладка изменилась')
-        name = 'snow-draft-' + uuid.uuid4().hex
+        name = 'slon-draft-' + uuid.uuid4().hex
         subprocess.run(['tmux', '-L', SOCKET, 'load-buffer', '-b', name, '-'],
                        input=data, capture_output=True, check=True, timeout=5)
         try:
@@ -465,7 +465,7 @@ def main():
             result = dict(error=str(e))
         print(json.dumps(result, ensure_ascii=False))
     else:
-        raise SystemExit('SNOW: command not permitted')
+        raise SystemExit('SLON: command not permitted')
 
 
 if __name__ == '__main__':

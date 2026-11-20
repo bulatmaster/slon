@@ -23,16 +23,16 @@ class TerminalConnectionService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this).setPriority(Notification.PRIORITY_LOW)
         }
-        val openSnow = Intent(this, MainActivity::class.java).apply {
+        val openSlon = Intent(this, MainActivity::class.java).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         }
         startForeground(
             1,
             notification.setSmallIcon(R.drawable.ic_terminal_notification)
-                .setContentTitle("SNOW")
+                .setContentTitle("SLON")
                 .setContentText("Терминал подключён")
                 .setOngoing(true)
-                .setContentIntent(PendingIntent.getActivity(this, 0, openSnow, PendingIntent.FLAG_IMMUTABLE))
+                .setContentIntent(PendingIntent.getActivity(this, 0, openSlon, PendingIntent.FLAG_IMMUTABLE))
                 .build(),
         )
         return START_NOT_STICKY
