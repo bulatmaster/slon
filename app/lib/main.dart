@@ -688,7 +688,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   Future<void> insertDictation() async {
     final id = connection.current?['id'] as String?;
     final draft = composer.text;
-    if (draft.isEmpty ||
+    final text = draft.trimRight();
+    if (text.isEmpty ||
         !connection.controlling ||
         voice.busy ||
         insertingDictation ||
@@ -698,7 +699,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     terminalIme?.flush();
     setState(() => insertingDictation = true);
     try {
-      await connection.pasteDictation(draft, id);
+      await connection.pasteDictation('$text ', id);
       if (mounted && composer.text == draft) composer.clear();
     } catch (_) {
       if (mounted) notice('Вставку не удалось подтвердить. Текст сохранён.');
@@ -858,6 +859,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
+  VoidCallback? get submitTerminal =>
+      voice.busy || insertingDictation ? null : () => quickKey(TerminalKey.enter);
+
   Widget terminalControls(String? tabId) => Column(
     mainAxisSize: MainAxisSize.min,
     children: [
@@ -865,6 +869,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         modifiers: quickModifiers,
         onModifier: toggleModifier,
         onKey: quickKey,
+        onEnter: submitTerminal,
         onText: quickText,
         onControl: (text) => quickText(text, control: true),
         onCommand: (command) {
@@ -985,9 +990,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             const SizedBox(width: 8),
             IconButton.filled(
               tooltip: 'Отправить',
-              onPressed: voice.busy || insertingDictation
-                  ? null
-                  : () => quickKey(TerminalKey.enter),
+              onPressed: submitTerminal,
               icon: const Icon(Icons.arrow_upward),
             ),
           ],

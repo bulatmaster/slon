@@ -76,6 +76,7 @@ class QuickKeys extends StatelessWidget {
     required this.modifiers,
     required this.onModifier,
     required this.onKey,
+    required this.onEnter,
     required this.onText,
     required this.onControl,
     required this.onCommand,
@@ -87,6 +88,7 @@ class QuickKeys extends StatelessWidget {
   final Set<QuickModifier> modifiers;
   final ValueChanged<QuickModifier> onModifier;
   final ValueChanged<TerminalKey> onKey;
+  final VoidCallback? onEnter;
   final ValueChanged<String> onText, onControl, onCommand;
   final ValueChanged<int> onFontSize;
   final VoidCallback? onPaste;
@@ -154,6 +156,9 @@ class QuickKeys extends StatelessWidget {
       ),
     ),
   );
+
+  Widget _key(String label, TerminalKey key) =>
+      Expanded(child: _cap(label, () => onKey(key)));
 
   Future<void> _chooseCommand(BuildContext context) async {
     final command = await showModalBottomSheet<String>(
@@ -244,44 +249,60 @@ class QuickKeys extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           _row([
-            Expanded(child: _cap('Esc', () => onKey(TerminalKey.escape))),
-            _modifier('Ctrl', QuickModifier.ctrl),
-            _modifier('Alt', QuickModifier.alt),
-            _modifier('Shift', QuickModifier.shift),
-            Expanded(child: _cap('Tab', () => onKey(TerminalKey.tab))),
-            Expanded(child: _cap('/', () => onText('/'))),
             Expanded(
               flex: 2,
-              child: _cap('Команды', () => _chooseCommand(context)),
+              child: _row([
+                _key('Esc', TerminalKey.escape),
+                _key('Tab', TerminalKey.tab),
+                Expanded(child: _cap('/', () => onText('/'))),
+                Expanded(
+                  flex: 3,
+                  child: _cap('Команды', () => _chooseCommand(context)),
+                ),
+              ]),
+            ),
+            Expanded(
+              child: _row([
+                _key('⌫', TerminalKey.backspace),
+                _key('↑', TerminalKey.arrowUp),
+                Expanded(child: _cap('Enter', onEnter)),
+              ]),
             ),
           ]),
           const SizedBox(height: 4),
           _row([
-            for (final (label, key) in const [
-              ('←', TerminalKey.arrowLeft),
-              ('↑', TerminalKey.arrowUp),
-              ('↓', TerminalKey.arrowDown),
-              ('→', TerminalKey.arrowRight),
-              ('⌫', TerminalKey.backspace),
-            ])
-              Expanded(child: _cap(label, () => onKey(key))),
             Expanded(
-              child: Tooltip(
-                message: 'Пробел',
-                child: _cap('␣', () => onText(' ')),
-              ),
+              flex: 2,
+              child: _row([
+                _modifier('Ctrl', QuickModifier.ctrl),
+                _modifier('Shift', QuickModifier.shift),
+                _modifier('Alt', QuickModifier.alt),
+                Expanded(
+                  child: Tooltip(
+                    message: 'Пробел',
+                    child: _cap('␣', () => onText(' ')),
+                  ),
+                ),
+                Expanded(
+                  child: Tooltip(
+                    message: 'Ctrl+C',
+                    child: _cap('^C', () => onControl('C')),
+                  ),
+                ),
+                Expanded(
+                  child: Tooltip(
+                    message: 'Дополнительные клавиши',
+                    child: _cap('⋯', () => _moreKeys(context)),
+                  ),
+                ),
+              ]),
             ),
             Expanded(
-              child: Tooltip(
-                message: 'Ctrl+C',
-                child: _cap('^C', () => onControl('C')),
-              ),
-            ),
-            Expanded(
-              child: Tooltip(
-                message: 'Дополнительные клавиши',
-                child: _cap('⋯', () => _moreKeys(context)),
-              ),
+              child: _row([
+                _key('←', TerminalKey.arrowLeft),
+                _key('↓', TerminalKey.arrowDown),
+                _key('→', TerminalKey.arrowRight),
+              ]),
             ),
           ]),
         ],

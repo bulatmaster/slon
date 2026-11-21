@@ -1,4 +1,5 @@
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/main.dart';
@@ -21,8 +22,15 @@ class ToolbarTerminal extends ConnectedTerminal {
     terminal.onOutput = output.add;
   }
   final output = <String>[];
+  final dictationPastes = <(String, String)>[];
+
   @override
   void key(String value) => output.add(value);
+
+  @override
+  Future<void> pasteDictation(String text, String id) async {
+    dictationPastes.add((text, id));
+  }
 }
 
 void main() {
@@ -254,6 +262,7 @@ void main() {
       MaterialApp(home: Workspace(connection: connection)),
     );
     await tester.pump();
+    Offset position(String label) => tester.getCenter(find.text(label));
     double y(Finder finder) => tester.getCenter(finder).dy;
     final send = find.byTooltip('Отправить');
     for (final action in [
@@ -263,9 +272,19 @@ void main() {
     ]) {
       expect(y(find.byTooltip(action)), y(send));
     }
-    expect(y(find.text('Ctrl')), y(find.text('Команды')));
-    expect(y(find.text('←')), greaterThan(y(find.text('Ctrl'))));
-    expect(y(find.text('←')), lessThan(y(send)));
+    expect(position('Esc').dy, position('Enter').dy);
+    expect(position('Esc').dx, lessThan(position('Tab').dx));
+    expect(position('Команды').dx, lessThan(position('Enter').dx));
+    expect(position('Ctrl').dy, greaterThan(position('Esc').dy));
+    expect(position('Ctrl').dx, lessThan(position('Shift').dx));
+    expect(position('Ctrl').dy, position('←').dy);
+    expect(position('↓').dy, position('←').dy);
+    expect(position('→').dy, position('←').dy);
+    expect(position('←').dx, lessThan(position('↓').dx));
+    expect(position('→').dx, greaterThan(position('↓').dx));
+    expect(position('↑').dx, position('↓').dx);
+    expect(position('↑').dy, lessThan(position('↓').dy));
+    expect(position('←').dy, lessThan(y(send)));
 
     Future<void> tap(String label) async {
       await tester.tap(find.text(label));
@@ -279,16 +298,41 @@ void main() {
     await tap('Shift');
     await tap('/');
     await tap('/');
+    await tap('Enter');
     await tap('Shift');
-    await tester.tap(send);
-    await tester.pump();
+    await tap('Enter');
     expect(connection.output, [
       '\x1b[1;5D',
       '\x1b[1;3C',
       '?',
       '/',
+      '\r',
       '\x1b[13;2u',
     ]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Dictation paste adds one trailing space without Enter', (
+    tester,
+  ) async {
+    FlutterSecureStorage.setMockInitialValues({
+      'composer-draft': 'Продолжение фразы  ',
+    });
+    addTearDown(() => FlutterSecureStorage.setMockInitialValues({}));
+    final connection = ToolbarTerminal()
+      ..windows = [
+        {'id': '@1', 'title': 'Terminal', 'group': 'Project', 'active': true},
+      ];
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    final insert = find.text('Вставить в терминал');
+    await tester.pumpAndSettle();
+    await tester.tap(insert);
+    await tester.pumpAndSettle();
+    expect(connection.dictationPastes, [('Продолжение фразы ', '@1')]);
+    expect(connection.output, isEmpty);
+    expect(insert, findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
