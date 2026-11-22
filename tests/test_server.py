@@ -180,6 +180,7 @@ class ServerTest(unittest.TestCase):
         pid = int(server.tmux('display-message', '-p', '-t', pane, '#{pane_pid}'))
         server.tmux('set-hook', '-t', 'projects', 'client-attached', 'set-option -F -t projects @zoom_at_attach "#{window_zoomed_flag}"')
         master, slave = pty.openpty()
+        termios.tcsetwinsize(slave, (24, 80))
         env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
         process = subprocess.Popen(['python3', str(Path(__file__).parents[1] / 'server/slon.py'), 'terminal', 'test-mobile-owner-123'], stdin=slave, stdout=slave, stderr=slave, env=env, start_new_session=True)
         os.close(slave)
@@ -194,6 +195,17 @@ class ServerTest(unittest.TestCase):
             while not server.option('@zoom_at_attach') and time.monotonic() < deadline:
                 time.sleep(.02)
             self.assertEqual(server.option('@zoom_at_attach'), '1')
+            active_pane = server.windows()[0]['pane']
+            server.tmux('send-keys', '-t', active_pane, '-l',
+                        r"printf '\033]8;;https://example.com/test\033\\SLON link\033]8;;\033\\\n'")
+            server.tmux('send-keys', '-t', active_pane, 'Enter')
+            data = bytearray()
+            deadline = time.monotonic() + 3
+            while b';https://example.com/test\x1b\\SLON link' not in data:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([master], [], [], remaining)[0]:
+                    self.fail(f'Mobile tmux client did not receive the OSC 8 link: {bytes(data[-2000:])!r}')
+                data.extend(os.read(master, 8192))
             process.terminate()
             process.wait(timeout=10)
             os.kill(pid, 0)

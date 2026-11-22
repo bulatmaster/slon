@@ -10,11 +10,13 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:xterm/xterm.dart';
 
+import 'terminal_links.dart';
+
 class SlonConnection extends ChangeNotifier {
   static const storage = FlutterSecureStorage();
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> windows = [];
-  final terminal = Terminal(maxLines: 10000);
+  final terminal = SlonTerminal(maxLines: 10000);
   SSHClient? _host, _jump;
   SSHSession? _shell, _watch;
   Timer? _poll;
@@ -275,6 +277,7 @@ class SlonConnection extends ChangeNotifier {
         return;
       }
       _shell = shell;
+      terminal.endHyperlink();
       terminal.write('\x1b[2J\x1b[H');
       controlling = true;
       message = 'Подключено · $route';

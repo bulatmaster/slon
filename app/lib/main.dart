@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
@@ -60,6 +61,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final terminalView = GlobalKey<TerminalViewState>();
   final terminalFocus = FocusNode();
   final terminalScroll = ScrollController();
+  PointerDownEvent? terminalTouch;
   TerminalIme? terminalIme;
   final composer = TextEditingController(), search = TextEditingController();
   late final Dictation voice;
@@ -257,6 +259,54 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     terminalIme?.flush();
     terminalIme?.close();
     terminalView.currentState?.closeKeyboard();
+  }
+
+  void terminalTapStart(PointerDownEvent event) {
+    if (terminalTouch != null ||
+        !connection.controlling ||
+        event.buttons != kPrimaryButton ||
+        (terminalScroll.hasClients &&
+            terminalScroll.position.isScrollingNotifier.value)) {
+      terminalTouch = null;
+      return;
+    }
+    terminalTouch = event;
+  }
+
+  void terminalTapMove(PointerMoveEvent event) {
+    final start = terminalTouch;
+    if (start != null &&
+        start.pointer == event.pointer &&
+        (event.position - start.position).distance > kTouchSlop) {
+      terminalTouch = null;
+    }
+  }
+
+  Future<void> terminalTapEnd(PointerUpEvent event) async {
+    final start = terminalTouch;
+    terminalTouch = null;
+    final render = terminalView.currentState?.renderTerminal;
+    if (start == null ||
+        start.pointer != event.pointer ||
+        event.timeStamp - start.timeStamp >= kLongPressTimeout ||
+        (event.position - start.position).distance > kTouchSlop ||
+        !connection.controlling ||
+        render == null) {
+      return;
+    }
+    final cell = render.getCellOffset(render.globalToLocal(event.position));
+    final url = terminalLinkAt(connection.terminal, cell);
+    if (url == null) {
+      openTerminalKeyboard();
+      return;
+    }
+    closeTerminalKeyboard();
+    try {
+      await const MethodChannel('slon/platform')
+          .invokeMethod<void>('openUrl', url.toString());
+    } catch (_) {
+      if (mounted) notice('Не удалось открыть ссылку');
+    }
   }
 
   @override
@@ -1061,43 +1111,31 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                         opacity: connection.controlling
                             ? (active?['sleeping'] == true ? .4 : 1)
                             : .18,
-                        child: TerminalView(
-                          connection.terminal,
-                          key: terminalView,
-                          focusNode: terminalFocus,
-                          scrollController: terminalScroll,
-                          keyboardType: TextInputType.text,
-                          onTapUp: (_, cell) async {
-                            final url = terminalLinkAt(
-                              connection.terminal,
-                              cell,
-                            );
-                            if (url != null) {
-                              closeTerminalKeyboard();
-                              try {
-                                await const MethodChannel('slon/platform')
-                                    .invokeMethod('openUrl', url.toString());
-                              } catch (_) {
-                                if (mounted) {
-                                  notice('Не удалось открыть ссылку');
-                                }
-                              }
-                              return;
-                            }
-                            openTerminalKeyboard();
-                          },
-                          onKeyEvent: terminalKeyEvent,
-                          hardwareKeyboardOnly: terminalIme != null,
-                          readOnly: !connection.controlling,
-                          textStyle: TerminalStyle(
-                            fontSize: fontSize,
-                            fontFamily: 'monospace',
+                        // xterm 4.0.0 does not forward its public onTapUp.
+                        child: Listener(
+                          onPointerDown: terminalTapStart,
+                          onPointerMove: terminalTapMove,
+                          onPointerCancel: (_) => terminalTouch = null,
+                          onPointerUp: terminalTapEnd,
+                          child: TerminalView(
+                            connection.terminal,
+                            key: terminalView,
+                            focusNode: terminalFocus,
+                            scrollController: terminalScroll,
+                            keyboardType: TextInputType.text,
+                            onKeyEvent: terminalKeyEvent,
+                            hardwareKeyboardOnly: terminalIme != null,
+                            readOnly: !connection.controlling,
+                            textStyle: TerminalStyle(
+                              fontSize: fontSize,
+                              fontFamily: 'monospace',
+                            ),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 6,
+                            ),
+                            theme: TerminalThemes.defaultTheme,
                           ),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 6,
-                          ),
-                          theme: TerminalThemes.defaultTheme,
                         ),
                       ),
                     ),

@@ -453,7 +453,8 @@ def terminal(token):
             if current:
                 prepare_window(current)
             sync_graphical_environment()
-            child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION])
+            child = subprocess.Popen(['tmux', '-L', SOCKET, '-T', 'hyperlinks',
+                                      'attach-session', '-E', '-d', '-t', '=' + SESSION])
         thread = threading.Thread(target=monitor, daemon=True)
         thread.start()
         child.wait()
