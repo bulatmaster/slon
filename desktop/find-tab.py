@@ -181,7 +181,16 @@ def main():
         client = sys.argv[1]
         session = tmux('display-message', '-c', client, '-p', '#{session_id}')
         command = shlex.join([sys.executable, str(Path(__file__).resolve()), '--pick', client, session])
-        tmux('display-popup', '-c', client, '-E', '-w', '85%', '-h', '18', command)
+        # display-popup runs until the user closes it; it must not use tmux()'s
+        # five-second timeout, or run-shell reports an error over the tab.
+        try:
+            height = int(tmux('display-message', '-c', client, '-p', '#{client_height}'))
+            popup_height = str(max(3, min(18, height)))
+            subprocess.run(['tmux', 'display-popup', '-c', client, '-E', '-w', '85%',
+                            '-h', popup_height, command], stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, check=False)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            pass  # The client may have disconnected before the popup opened.
 
 if __name__ == '__main__':
     main()
