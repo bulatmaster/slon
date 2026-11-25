@@ -1,0 +1,67 @@
+--- a/cmd/tabby/internal/sidebar/sidebar.go
++++ b/cmd/tabby/internal/sidebar/sidebar.go
+@@ -4,6 +4,7 @@
+ package sidebar
+ 
+ import (
++	"crypto/sha256"
+ 	"errors"
+ 	"flag"
+ 	"fmt"
+@@ -157,7 +158,8 @@
+ 	indicatorBg    string
+ 
+ 	// Viewport scroll state
+-	scrollY int
++	scrollY    int
++	scrollPath string
+ 
+ 	// Long-press detection for iOS/mobile right-click
+ 	mouseDownTime   time.Time
+@@ -486,6 +488,7 @@
+ 		return m, nil
+ 
+ 	case renderMsg:
++		m.loadScrollPosition()
+ 		if inputLog != nil && isInputLogEnabled() {
+ 			inputLog.Printf("RENDER_APPLY seq=%d payload_w=%d payload_h=%d model_w=%d model_h=%d lines=%d regions=%d", msg.payload.SequenceNum, msg.payload.Width, msg.payload.Height, m.width, m.height, msg.payload.TotalLines, len(msg.payload.Regions))
+ 		}
+@@ -2298,7 +2301,23 @@
+ 	_ = renderer.Resize(m.conn, m.sendMu, m.target, m.width, m.height, m.sidebarPaneID)
+ }
+ 
++func (m *rendererModel) loadScrollPosition() {
++	if m.scrollPath == "" {
++		return
++	}
++	data, err := os.ReadFile(m.scrollPath)
++	if err != nil {
++		return
++	}
++	if pos, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pos >= 0 {
++		m.scrollY = pos
++	}
++}
++
+ func (m *rendererModel) sendViewportUpdate() {
++	if m.scrollPath != "" {
++		_ = os.WriteFile(m.scrollPath, []byte(strconv.Itoa(m.scrollY)), 0600)
++	}
+ 	_ = renderer.ViewportUpdate(m.conn, m.sendMu, m.target, m.scrollY)
+ }
+ 
+@@ -2386,7 +2405,14 @@
+ 		}
+ 	}
+ 
++	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
++	if runtimeDir == "" {
++		runtimeDir = os.TempDir()
++	}
++	sum := sha256.Sum256([]byte(os.Getenv("TMUX") + ":" + *sessionID))
++	scrollPath := filepath.Join(runtimeDir, fmt.Sprintf("tabby-scroll-%x", sum[:12]))
+ 	model := rendererModel{
++		scrollPath:    scrollPath,
+ 		width:         80,
+ 		height:        24,
+ 		sidebarPaneID: sidebarPane,

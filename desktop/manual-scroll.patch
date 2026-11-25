@@ -1,0 +1,191 @@
+--- a/cmd/tabby/internal/sidebar/sidebar.go
++++ b/cmd/tabby/internal/sidebar/sidebar.go
+@@ -4,6 +4,7 @@
+ package sidebar
+ 
+ import (
++	"crypto/sha256"
+ 	"errors"
+ 	"flag"
+ 	"fmt"
+@@ -156,10 +157,9 @@
+ 	dividerFg      string
+ 	indicatorBg    string
+ 
+-	// Viewport scroll state. userScrolled stays set after a wheel or key
+-	// scroll so a later redraw does not jump back to the active tab.
+-	scrollY      int
+-	userScrolled bool
++	// All sidebar instances in one tmux session share the manual scroll position.
++	scrollY    int
++	scrollPath string
+ 
+ 	// Long-press detection for iOS/mobile right-click
+ 	mouseDownTime   time.Time
+@@ -504,11 +504,8 @@
+ 		m.indicatorBg = msg.payload.IndicatorBg
+ 		m.clientProfile = msg.payload.ActiveClient.Profile
+ 
+-		// Keep the active tab on screen until the user scrolls themselves.
+-		// The daemon sends the whole list; this pane shows a window of it.
+-		if !m.userScrolled {
+-			m.revealActive()
+-		}
++		// Switching windows must preserve the last manually chosen position.
++		m.loadScrollPosition()
+ 		if m.scrollY > m.maxScroll() {
+ 			m.scrollY = m.maxScroll()
+ 		}
+@@ -2304,59 +2301,34 @@
+ 	return n
+ }
+ 
+-// scrollBy moves the viewport and remembers that the user did it, so a later
+-// redraw does not jump back to the active tab.
+-func (m *rendererModel) scrollBy(delta int) {
+-	m.userScrolled = true
+-	m.scrollY += delta
+-	if m.scrollY < 0 {
+-		m.scrollY = 0
+-	}
+-	if m.scrollY > m.maxScroll() {
+-		m.scrollY = m.maxScroll()
+-	}
+-	m.sendViewportUpdate()
+-}
+-
+-// revealActive scrolls just enough to put this window's tab on screen.
+-// It does not set userScrolled: title updates may keep following the tab
+-// until the user scrolls themselves.
+-func (m *rendererModel) revealActive() {
+-	if m.userScrolled {
++// loadScrollPosition synchronizes the renderer for this window with the other
++// sidebars in the same tmux session. Missing or invalid state means the top.
++func (m *rendererModel) loadScrollPosition() {
++	if m.scrollPath == "" {
+ 		return
+ 	}
+-	start, end := -1, -1
+-	for _, r := range m.regions {
+-		if r.Action != "select_window" || r.Target != m.clientID {
+-			continue
+-		}
+-		if start < 0 || r.StartLine < start {
+-			start = r.StartLine
+-		}
+-		if r.EndLine > end {
+-			end = r.EndLine
+-		}
+-	}
+-	if start < 0 {
++	data, err := os.ReadFile(m.scrollPath)
++	if err != nil {
+ 		return
+ 	}
+-	view := m.height
+-	if view < 1 {
+-		view = 1
+-	}
+-	if end-start+1 >= view {
+-		m.scrollY = start
+-	} else if start < m.scrollY {
+-		m.scrollY = start
+-	} else if end >= m.scrollY+view {
+-		m.scrollY = end - view + 1
++	if pos, err := strconv.Atoi(strings.TrimSpace(string(data))); err == nil && pos >= 0 {
++		m.scrollY = pos
+ 	}
++}
++
++func (m *rendererModel) scrollBy(delta int) {
++	m.loadScrollPosition()
++	m.scrollY += delta
+ 	if m.scrollY < 0 {
+ 		m.scrollY = 0
+ 	}
+ 	if m.scrollY > m.maxScroll() {
+ 		m.scrollY = m.maxScroll()
+ 	}
++	if m.scrollPath != "" {
++		_ = os.WriteFile(m.scrollPath, []byte(strconv.Itoa(m.scrollY)), 0600)
++	}
++	m.sendViewportUpdate()
+ }
+ 
+ func (m *rendererModel) sendInput(input *daemon.InputPayload) {
+@@ -2443,7 +2415,16 @@
+ 		}
+ 	}
+ 
++	// Runtime directory is private to the user; include the tmux socket and
++	// session so independent servers and sessions do not share a viewport.
++	runtimeDir := os.Getenv("XDG_RUNTIME_DIR")
++	if runtimeDir == "" {
++		runtimeDir = os.TempDir()
++	}
++	sum := sha256.Sum256([]byte(os.Getenv("TMUX") + ":" + *sessionID))
++	scrollPath := filepath.Join(runtimeDir, fmt.Sprintf("tabby-scroll-%x", sum[:12]))
+ 	model := rendererModel{
++		scrollPath:    scrollPath,
+ 		width:         80,
+ 		height:        24,
+ 		sidebarPaneID: sidebarPane,
+--- a/cmd/tabby/internal/sidebar/sidebar_test.go
++++ b/cmd/tabby/internal/sidebar/sidebar_test.go
+@@ -30,40 +30,24 @@
+ 	return m
+ }
+ 
+-func TestScrollByClampsAndSticks(t *testing.T) {
+-	m := &rendererModel{height: 10, totalLines: 25}
+-	m.scrollBy(100)
+-	if m.scrollY != 15 || !m.userScrolled {
+-		t.Fatalf("scrollY=%d userScrolled=%v, want 15 true", m.scrollY, m.userScrolled)
++func TestManualScrollSharedBetweenWindows(t *testing.T) {
++	path := t.TempDir() + "/scroll"
++	first := &rendererModel{height: 10, totalLines: 40, scrollPath: path}
++	second := &rendererModel{height: 10, totalLines: 40, scrollPath: path}
++	first.scrollBy(13)
++	second.loadScrollPosition()
++	if second.scrollY != 13 {
++		t.Fatalf("second sidebar scroll=%d, want 13", second.scrollY)
+ 	}
+-	m.scrollBy(-100)
+-	if m.scrollY != 0 || !m.userScrolled {
+-		t.Fatalf("scrollY=%d userScrolled=%v, want 0 true", m.scrollY, m.userScrolled)
++	second.scrollBy(100)
++	first.loadScrollPosition()
++	if first.scrollY != 30 {
++		t.Fatalf("first sidebar scroll=%d, want 30", first.scrollY)
+ 	}
+-}
+-
+-func TestRevealActiveBringsTabIntoView(t *testing.T) {
+-	m := &rendererModel{
+-		height:     10,
+-		totalLines: 40,
+-		clientID:   "@b",
+-		regions: []daemon.ClickableRegion{{
+-			StartLine: 20,
+-			EndLine:   22,
+-			Action:    "select_window",
+-			Target:    "@b",
+-		}},
+-	}
+-	m.revealActive()
+-	if m.scrollY != 13 || m.userScrolled {
+-		t.Fatalf("scrollY=%d userScrolled=%v, want 13 false", m.scrollY, m.userScrolled)
+-	}
+-
+-	m.userScrolled = true
+-	m.scrollY = 3
+-	m.revealActive()
+-	if m.scrollY != 3 {
+-		t.Fatalf("reveal moved a user scroll to %d", m.scrollY)
++	first.scrollBy(-100)
++	second.loadScrollPosition()
++	if second.scrollY != 0 {
++		t.Fatalf("second sidebar scroll=%d, want 0", second.scrollY)
+ 	}
+ }
+ 
