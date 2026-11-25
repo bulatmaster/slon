@@ -60,6 +60,24 @@ class MemoryIntegration(unittest.TestCase):
         time.sleep(.3)
         self.assertIn('\nRESUMED\n', '\n' + self.tm('capture-pane', '-p') + '\n')
 
+    def test_exited_child_does_not_block_pageout(self):
+        # Replace the test agent with one that leaves an unreaped child, as a
+        # browser launched by a real Codex session can do.
+        self.tm('send-keys', 'Enter')
+        time.sleep(.3)
+        code = ('import os,time; pid=os.fork(); '
+                'os._exit(0) if pid == 0 else None; '
+                'x=bytearray(16*1024*1024); print("READY",flush=True); input()')
+        command = 'exec -a codex python -c ' + shlex.quote(code)
+        self.tm('send-keys', 'bash -c ' + shlex.quote(command), 'Enter')
+        time.sleep(.7)
+        ps = memory.processes()
+        descendants = memory.tree({self.pane}, ps)
+        self.assertTrue(any(ps[pid]['state'] == 'Z' for pid in descendants if pid in ps))
+        memory.operate(self.window)
+        self.assertEqual(self.tm('show-options', '-wqv', '@agent_sleeping'), '1')
+        memory.operate(self.window, True)
+
     def test_failed_pageout_thaws(self):
         old = memory.HELPER
         try:

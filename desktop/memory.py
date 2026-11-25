@@ -141,7 +141,9 @@ def operate(window, wake=False):
                 ps = processes()
                 targets = tree(roots, ps) | ancestors
                 members = {int(pid) for pid in (group / 'cgroup.procs').read_text().split()}
-                pending = (targets & ps.keys()) - members
+                # Zombies have already exited and cannot join a cgroup. They may
+                # remain in /proc until their parent reaps them.
+                pending = {pid for pid in targets if pid in ps and ps[pid]['state'] != 'Z'} - members
                 for pid in sorted(pending):
                     p = ps.get(pid)
                     if not p or p['state'] == 'Z':
