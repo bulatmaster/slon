@@ -6,6 +6,9 @@ go_bin=${GO_BIN:-$HOME/.cache/agent-terminal/toolchain/go/bin/go}
 if [[ ! -x "$go_bin" ]]; then
     go_bin=$(command -v go) || { echo 'Для сборки Tabby нужен Go >= 1.24 (можно указать GO_BIN).' >&2; exit 1; }
 fi
+if git -C "$plugin" apply --reverse --check "$root/chat-tags.patch" 2>/dev/null; then
+    git -C "$plugin" apply --reverse "$root/chat-tags.patch"
+fi
 if git -C "$plugin" apply --reverse --check "$root/manual-scroll.patch" 2>/dev/null; then
     git -C "$plugin" apply --reverse "$root/manual-scroll.patch"
 elif git -C "$plugin" apply --reverse --check "$root/manual-scroll-legacy.patch" 2>/dev/null; then
@@ -21,6 +24,7 @@ if git -C "$plugin" apply --check "$root/manual-scroll.patch" 2>/dev/null; then
 else
     git -C "$plugin" apply "$root/manual-scroll-legacy.patch"
 fi
+git -C "$plugin" apply "$root/chat-tags.patch"
 mkdir -p "$HOME/.cache/agent-terminal/go-tmp"
 cd "$plugin"
 GOPATH="$HOME/.cache/agent-terminal/gopath" GOCACHE="$HOME/.cache/agent-terminal/go-build" \

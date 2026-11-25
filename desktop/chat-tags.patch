@@ -1,0 +1,197 @@
+--- a/cmd/tabby/internal/daemon/agent_menu.go
++++ b/cmd/tabby/internal/daemon/agent_menu.go
+@@ -75,13 +75,14 @@
+ 		label, action = "Вернуть в память", "wake"
+ 	}
+ 	args := append([]string{"display-menu", "-T", title}, pos.args()...)
+-	for _, item := range []struct{ label, key, action string }{{label, "m", action}, {"↑", "u", "up"}, {"↓", "d", "down"}} {
++	for _, item := range []struct{ label, key, action string }{{"↑", "u", "up"}, {"↓", "d", "down"}} {
+ 		args = append(args, (agentMenuAction{Scope: scope, Target: target, Action: item.action}).item(item.label, item.key)...)
+ 	}
+-	if scope == "group" && c.projectTagKey(target) != "" {
++	if scope == "window" || scope == "group" && c.projectTagKey(target) != "" {
+ 		item := agentMenuAction{Scope: scope, Target: target, Action: "tag-menu", Position: &pos}
+ 		args = append(args, item.item("Цвет метки →", "t")...)
+ 	}
++	args = append(args, (agentMenuAction{Scope: scope, Target: target, Action: action}).item(label, "m")...)
+ 	c.executeOrSendMenu(clientID, args, pos)
+ }
+ 
+@@ -105,6 +106,31 @@
+ 			}
+ 			return
+ 		}
++	}
++	if a.Scope == "window" {
++		w := findWindowByTarget(c.windows, a.Target)
++		if w == nil {
++			return
++		}
++		if a.Action == "tag-menu" && a.Position != nil {
++			c.showWindowTagMenu(clientID, *w, *a.Position)
++			return
++		}
++		if tag, ok := strings.CutPrefix(a.Action, "tag:"); ok {
++			if tag != "" && projectTagColor(tag) == "" {
++				return
++			}
++			args := []string{"set-option", "-w", "-t", w.ID}
++			if tag == "" {
++				args = append(args, "-u", "@slon_chat_tag")
++			} else {
++				args = append(args, "@slon_chat_tag", tag)
++			}
++			if err := tmuxCmd(args...).Run(); err != nil {
++				logEvent("WINDOW_TAG_ERROR window=%s error=%v", w.ID, err)
++			}
++			return
++		}
+ 	}
+ 	if a.Action == "sleep" || a.Action == "wake" {
+ 		ids := c.agentMenuWindows(a.Scope, a.Target)
+--- a/cmd/tabby/internal/daemon/project_tags.go
++++ b/cmd/tabby/internal/daemon/project_tags.go
+@@ -12,6 +12,7 @@
+ 
+ 	"github.com/brendandebeasi/tabby/pkg/config"
+ 	"github.com/brendandebeasi/tabby/pkg/paths"
++	"github.com/brendandebeasi/tabby/pkg/tmux"
+ )
+ 
+ var projectTagPalette = [...]struct{ id, label, color string }{
+@@ -155,3 +156,22 @@
+ 	args = append(args, clear.item(label, "0")...)
+ 	c.executeOrSendMenu(clientID, args, pos)
+ }
++
++func (c *Coordinator) showWindowTagMenu(clientID string, win tmux.Window, pos menuPosition) {
++	args := append([]string{"display-menu", "-T", stripAnsi(c.composeTabBaseName(win))}, pos.args()...)
++	for i, tag := range projectTagPalette {
++		label := paintFg("●", tag.color) + " " + tag.label
++		if win.ChatTag == tag.id {
++			label += " ✓"
++		}
++		item := agentMenuAction{Scope: "window", Target: win.ID, Action: "tag:" + tag.id}
++		args = append(args, item.item(label, strconv.Itoa(i+1))...)
++	}
++	label := "Без метки"
++	if win.ChatTag == "" {
++		label += " ✓"
++	}
++	clear := agentMenuAction{Scope: "window", Target: win.ID, Action: "tag:"}
++	args = append(args, clear.item(label, "0")...)
++	c.executeOrSendMenu(clientID, args, pos)
++}
+--- a/cmd/tabby/internal/daemon/project_tags_test.go
++++ b/cmd/tabby/internal/daemon/project_tags_test.go
+@@ -29,10 +29,12 @@
+ 	const client = "test-client"
+ 	pos := menuPosition{PaneID: "%1", X: 2, Y: 5}
+ 	c.showAgentMenu(client, "window", c.windows[0].ID, pos)
+-	assert.Len(t, menu.Items, 3)
++	assert.Len(t, menu.Items, 4)
++	assert.Equal(t, "Цвет метки →", menu.Items[2].Label)
++	assert.Equal(t, "Выгрузить из памяти", menu.Items[3].Label)
+ 	c.showAgentMenu(client, "group", "Child", pos)
+-	assert.Equal(t, "Цвет метки →", menu.Items[3].Label)
+-	c.HandleMenuSelect(client, 3)
++	assert.Equal(t, "Цвет метки →", menu.Items[2].Label)
++	c.HandleMenuSelect(client, 2)
+ 	assert.Len(t, menu.Items, 8)
+ 	assert.Equal(t, pos.Y, menu.Y)
+ 	assert.Contains(t, stripAnsi(menu.Items[4].Label), "● Синий")
+--- a/cmd/tabby/internal/daemon/coordinator.go
++++ b/cmd/tabby/internal/daemon/coordinator.go
+@@ -4250,6 +4250,9 @@
+ 		if win.AgentSleeping {
+ 			label = "⏸ " + label
+ 		}
++		if color := projectTagColor(win.ChatTag); color != "" {
++			label = paintFg("●", color) + " " + label
++		}
+ 		if win.AgentAttention {
+ 			label = lipgloss.NewStyle().Foreground(lipgloss.Color("#e5c07b")).Render("🔔") + " " + label
+ 		}
+@@ -7087,7 +7090,7 @@
+ 			w.ID, w.Active, len(w.Panes),
+ 			w.Busy, w.Input, w.Bell, w.Activity, w.Silence,
+ 			w.Collapsed, w.CustomColor, w.Group, w.Last)
+-		hash += fmt.Sprintf(":agent:%v:%v", w.AgentSleeping, w.AgentAttention)
++		hash += fmt.Sprintf(":agent:%v:%v:%s", w.AgentSleeping, w.AgentAttention, w.ChatTag)
+ 		for _, pane := range w.Panes {
+ 			hash += fmt.Sprintf(":title:%q", originalProgramTitle(pane))
+ 		}
+--- a/cmd/tabby/internal/daemon/agent_menu_test.go
++++ b/cmd/tabby/internal/daemon/agent_menu_test.go
+@@ -2,7 +2,9 @@
+ 
+ import (
+ 	"github.com/brendandebeasi/tabby/pkg/config"
++	"github.com/brendandebeasi/tabby/pkg/daemon"
+ 	"github.com/brendandebeasi/tabby/pkg/tmux"
++	"strings"
+ 	"testing"
+ )
+ 
+@@ -32,3 +34,27 @@
+ 		t.Fatal(label)
+ 	}
+ }
++
++func TestWindowTagMenuAndRendering(t *testing.T) {
++	c := newRenderCoordinator(t)
++	c.windows = []tmux.Window{{ID: "@1", Name: "chat", NameLocked: true, ChatTag: "blue"}}
++	c.pendingMenus = make(map[string][]menuItemDef)
++	var menu *daemon.MenuPayload
++	c.OnSendMenu = func(_ string, p *daemon.MenuPayload) { menu = p }
++	c.showAgentMenu("test", "window", "@1", menuPosition{PaneID: "%1"})
++	if len(menu.Items) != 4 || menu.Items[2].Label != "Цвет метки →" || menu.Items[3].Label != "Выгрузить из памяти" {
++		t.Fatalf("unexpected menu: %+v", menu.Items)
++	}
++	c.HandleMenuSelect("test", 2)
++	if len(menu.Items) != 8 || !strings.HasSuffix(menu.Items[4].Label, " ✓") {
++		t.Fatalf("tag menu: %+v", menu.Items)
++	}
++	if label := c.composeTabBaseName(c.windows[0]); !strings.Contains(stripAnsi(label), "● chat") {
++		t.Fatalf("missing tag: %q", label)
++	}
++	before := c.GetWindowsHash()
++	c.windows[0].ChatTag = "red"
++	if before == c.GetWindowsHash() {
++		t.Fatal("changing tag must repaint")
++	}
++}
+--- a/pkg/tmux/windows.go
++++ b/pkg/tmux/windows.go
+@@ -577,6 +577,7 @@
+ }
+ 
+ type Window struct {
++	ChatTag        string // Shared with SLON, stored on the tmux window.
+ 	AgentSleeping  bool
+ 	AgentAttention bool // Persistent unread agent notification, cleared on selection.
+ 	ID             string
+@@ -634,7 +635,7 @@
+ 		args = append(args, "-t", sessionTarget)
+ 	}
+ 	args = append(args, "-F",
+-		strings.Join([]string{"#{window_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{window_activity_flag}", "#{window_bell_flag}", "#{window_silence_flag}", "#{window_last_flag}", "#{@tabby_color}", "#{@tabby_group}", "#{@tabby_busy}", "#{@tabby_bell}", "#{@tabby_activity}", "#{@tabby_silence}", "#{@tabby_collapsed}", "#{@tabby_input}", "#{@tabby_name_locked}", "#{@tabby_sync_width}", "#{session_id}", "#{@tabby_pinned}", "#{@tabby_icon}", "#{window_layout}", "#{@tabby_minimized}", "#{@tabby_ai_title}", "#{@tabby_color_seeded}", "#{@tabby_appearance_key}", "#{@tabby_appearance_auto}", "#{automatic-rename}", "#{@agent_attention}", "#{@agent_sleeping}"}, tmuxFieldSep))
++		strings.Join([]string{"#{window_id}", "#{window_index}", "#{window_name}", "#{window_active}", "#{window_activity_flag}", "#{window_bell_flag}", "#{window_silence_flag}", "#{window_last_flag}", "#{@tabby_color}", "#{@tabby_group}", "#{@tabby_busy}", "#{@tabby_bell}", "#{@tabby_activity}", "#{@tabby_silence}", "#{@tabby_collapsed}", "#{@tabby_input}", "#{@tabby_name_locked}", "#{@tabby_sync_width}", "#{session_id}", "#{@tabby_pinned}", "#{@tabby_icon}", "#{window_layout}", "#{@tabby_minimized}", "#{@tabby_ai_title}", "#{@tabby_color_seeded}", "#{@tabby_appearance_key}", "#{@tabby_appearance_auto}", "#{automatic-rename}", "#{@agent_attention}", "#{@agent_sleeping}", "#{@slon_chat_tag}"}, tmuxFieldSep))
+ 	out, err := DefaultRunner.Run(args...)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("tmux list-windows failed: %w", err)
+@@ -789,9 +790,14 @@
+ 		if strings.HasPrefix(stripANSI(parts[2]), "_tabby_stash_") {
+ 			continue
+ 		}
++		chatTag := ""
++		if len(parts) > 30 {
++			chatTag = parts[30]
++		}
+ 		windows = append(windows, Window{
+ 			AgentAttention:   len(parts) > 28 && parts[28] == "1",
+ 			AgentSleeping:    len(parts) > 29 && parts[29] == "1",
++			ChatTag:          chatTag,
+ 			ID:               parts[0],
+ 			Index:            index,
+ 			Name:             stripANSI(parts[2]),
