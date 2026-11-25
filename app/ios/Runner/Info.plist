@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>SLON подключается к вашему компьютеру в локальной сети.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Микрофон нужен для диктовки сообщения в SLON.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
