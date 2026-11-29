@@ -57,6 +57,9 @@ def matching(rows, query):
 
 def pick(screen, rows, preview):
     curses.curs_set(1)
+    # A standalone Escape should dismiss the picker promptly; ncurses otherwise
+    # waits up to a second for a possible function-key sequence.
+    curses.set_escdelay(50)
     screen.keypad(True)
     colors = {}
     try:
