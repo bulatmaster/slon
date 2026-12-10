@@ -80,7 +80,7 @@ def file_drop_texts(uris):
 
 class Window(Gtk.Window):
     def __init__(self):
-        super().__init__(title='Слон')
+        super().__init__(title='SLON')
         # Match the custom dark content with dark native menus and decorations.
         self.get_settings().set_property('gtk-application-prefer-dark-theme', True)
         self.closed = False
@@ -304,7 +304,7 @@ class Window(Gtk.Window):
 
     def update_title(self, terminal):
         title = terminal.get_window_title()
-        self.set_title(f'Слон — {title}' if title else 'Слон')
+        self.set_title(f'SLON — {title}' if title else 'SLON')
 
     def on_file_drop(self, _widget, context, _x, _y, selection, _info, timestamp):
         texts = file_drop_texts(selection.get_uris() or [])
@@ -892,7 +892,7 @@ class Window(Gtk.Window):
 
 if __name__ == '__main__':
     GLib.set_prgname('slon')
-    GLib.set_application_name('Слон')
+    GLib.set_application_name('SLON')
     Gdk.set_program_class('slon')
     Window()
     Gtk.main()

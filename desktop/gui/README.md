@@ -60,5 +60,5 @@ TUI включается только явным запуском `terminal-tabs
 Код daemon хранится в `../native-sidebar.patch` и применяется `../build-tabby.sh`.
 
 `python3 desktop/install-launcher.py` из корня репозитория устанавливает ярлык
-`slon.desktop` с именем «Слон» и иконкой из `assets/icon.png`. Новые окна имеют
+`slon.desktop` с именем «SLON» и иконкой из `assets/icon.png`. Новые окна имеют
 собственный Wayland app ID `slon`; старые ярлыки Alacritty перенаправляются на него.

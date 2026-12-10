@@ -9,7 +9,7 @@ apps = Path.home() / '.local/share/applications'
 apps.mkdir(parents=True, exist_ok=True)
 entry = f'''[Desktop Entry]
 Type=Application
-Name=Слон
+Name=SLON
 Comment=Терминалы агентов с графической панелью проектов
 Exec=/usr/bin/python3 "{root}/desktop/gui/native.py"
 Icon={root}/assets/icon.png
@@ -27,4 +27,4 @@ for name in ('agent-terminal.desktop', 'Alacritty.desktop'):
     (apps / name).write_text(content)
 if shutil.which('update-desktop-database'):
     subprocess.run(['update-desktop-database', str(apps)], check=True)
-print('Installed slon.desktop: Слон')
+print('Installed slon.desktop: SLON')
