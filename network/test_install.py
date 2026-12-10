@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import patch, call
 
 import install
+import tunnel
 
 
 class NetworkInstallTest(unittest.TestCase):
@@ -22,8 +24,21 @@ restrict,pty,command="/usr/bin/python3 /old/slon/server/slon.py" ssh-ed25519 PHO
         self.assertIn('ForceCommand /usr/bin/python3 /home/alice/slon/server/slon.py', sshd)
         self.assertIn('PasswordAuthentication no', sshd)
         unit = configs['/etc/systemd/system/caravan-reverse-ssh.service']
-        self.assertIn('127.0.0.1:22058:127.0.0.1:2222', unit)
-        self.assertIn('StrictHostKeyChecking=yes', unit)
+        self.assertIn('/home/alice/slon/network/tunnel.py', unit)
+        self.assertIn('SLON_TUNNEL_JUMP=estatemarket-hetzner', unit)
+        self.assertIn('StrictHostKeyChecking=yes', tunnel.ssh_options())
+
+    def test_probe_rejects_another_hosts_key(self):
+        self.assertTrue(tunnel.matches_host_key('[127.0.0.1]:22058 ssh-ed25519 AAA', 'ssh-ed25519 AAA laptop'))
+        self.assertFalse(tunnel.matches_host_key('[127.0.0.1]:22058 ssh-ed25519 BBB', 'ssh-ed25519 AAA laptop'))
+        self.assertFalse(tunnel.matches_host_key('', 'ssh-ed25519 AAA laptop'))
+
+    def test_failed_jump_tries_original_route(self):
+        with patch.dict(tunnel.os.environ, {'SLON_TUNNEL_JUMP': 'backup-host'}), \
+             patch.object(tunnel, 'run_tunnel', side_effect=[1, 0]) as run, \
+             patch.object(tunnel.time, 'sleep'):
+            self.assertEqual(tunnel.main(), 0)
+        self.assertEqual(run.call_args_list, [call('backup-host'), call('')])
 
     def test_rejects_configuration_injection(self):
         with self.assertRaises(ValueError):

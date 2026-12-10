@@ -8,6 +8,7 @@
 
 ```sh
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes caravan true
+ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -J estatemarket-hetzner caravan true
 sudo python3 network/install.py
 python3 desktop/install-launcher.py
 python3 network/check.py
@@ -24,7 +25,29 @@ python3 network/check.py
 - `slon-lan-ssh`: порт 2222, только ключ телефона, принудительный SLON helper;
   разрешены loopback, Redmi `192.168.0.102` и iPhone `192.168.0.104`.
 - `caravan-reverse-ssh`: туннель `caravan:127.0.0.1:22058` → `127.0.0.1:2222`;
-  переподключение при обрывах, проверка ключа Caravan обязательна.
+  транспорт через SSH-хост `estatemarket-hetzner`, переподключение при обрывах,
+  проверка ключей обоих серверов обязательна. `network/tunnel.py` каждые 10 секунд
+  проверяет реальный SSH-ответ ноутбука и его ключ через Caravan. Две неудачи
+  подряд завершают туннель; systemd запускает его снова через 2 секунды.
+  Если основной SSH-маршрут не работает, пробуется прежний прямой маршрут к
+  Caravan (при включённой Amnezia он проходит через VPN).
+
+Хост `estatemarket-hetzner` должен присутствовать в сохранённой `.ssh/config`.
+На текущем ноутбуке его адрес `135.181.99.135` маршрутизируется напрямую через
+роутер (это также транспортный адрес Amnezia). Поэтому SSH-туннель SLON не идёт
+внутри VPN. После переустановки проверьте `ip route get 135.181.99.135`: при
+включённой Amnezia должен оставаться маршрут через Wi-Fi/Ethernet, а не `amn0`.
+Профили телефонов при такой смене транспорта не меняются.
+
+На Caravan файл `85-slon-tunnel-keepalive.conf` из этого каталога задаёт
+`ClientAliveInterval 5` и `ClientAliveCountMax 3`: старый SSH-клиент не должен
+долго удерживать порт после обрыва. После изменения: `sshd -t`, затем
+`systemctl reload ssh` (без перезапуска сервера).
+
+Для текущего Wi-Fi энергосбережение можно отключить командой
+`nmcli connection modify 'ufanet 24' 802-11-wireless.powersave 2`.
+NetworkManager применит это при следующем подключении к сети; принудительное
+переподключение прервёт текущие сетевые соединения.
 
 Телефоны продолжают использовать LAN `192.168.0.100:2222` и relay
 `slon-relay@caravan` → `127.0.0.1:22058`. Закрепите эти LAN-адреса в DHCP роутера.

@@ -15,7 +15,7 @@ def main():
     expected = run('ssh-keygen', '-lf', str(public)).split()[1]
     # The outer SSH connection authenticates Caravan with saved known_hosts.
     # Compare its loopback endpoint to the locally saved SLON public host key.
-    scan = run('ssh', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
+    scan = run('ssh', '-J', 'estatemarket-hetzner', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
                '-o', 'ConnectTimeout=8', 'caravan',
                'ssh-keyscan -T 5 -t ed25519 -p 22058 127.0.0.1 2>/dev/null')
     result = subprocess.run(['ssh-keygen', '-lf', '-'], input=scan, text=True,

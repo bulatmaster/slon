@@ -8,9 +8,10 @@ StartLimitIntervalSec=0
 Type=simple
 User={user}
 Environment=HOME={home}
-ExecStart=/usr/bin/ssh -F {home}/.ssh/config -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:22058:127.0.0.1:2222 caravan
+Environment=SLON_TUNNEL_JUMP=estatemarket-hetzner
+ExecStart=/usr/bin/python3 {repo}/network/tunnel.py
 Restart=always
-RestartSec=5
+RestartSec=2
 
 [Install]
 WantedBy=multi-user.target
