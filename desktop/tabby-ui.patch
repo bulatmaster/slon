@@ -1,9 +1,118 @@
+diff --git a/cmd/tabby/internal/closeconfirm/closeconfirm.go b/cmd/tabby/internal/closeconfirm/closeconfirm.go
+index a61f4c6..27e1767 100644
+--- a/cmd/tabby/internal/closeconfirm/closeconfirm.go
++++ b/cmd/tabby/internal/closeconfirm/closeconfirm.go
+@@ -12,7 +12,7 @@
+ //	up/down, k/j, tab   move the selection between the two buttons
+ //	Enter               activate the selected button
+ //
+-// On confirm the renderer runs `tmux kill-window -t <target>` itself, so the
++// On confirm the renderer closes the tmux window itself, so the
+ // launcher (coordinator.launchCloseConfirmPopup) is fire-and-forget. The safe
+ // option (Keep) starts selected, so a stray Enter never closes a window.
+ package closeconfirm
+@@ -22,6 +22,7 @@ import (
+ 	"fmt"
+ 	"os"
+ 	"os/signal"
++	"slices"
+ 	"strings"
+ 	"syscall"
+
+@@ -29,6 +30,8 @@ import (
+ 	"github.com/charmbracelet/lipgloss"
+ 	"github.com/muesli/termenv"
+
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"github.com/brendandebeasi/tabby/pkg/grouping"
+ 	"github.com/brendandebeasi/tabby/pkg/renderer"
+ 	"github.com/brendandebeasi/tabby/pkg/textwidth"
+ 	"github.com/brendandebeasi/tabby/pkg/tmux"
+@@ -315,6 +318,59 @@ func max0(x int) int {
+ 	return x
+ }
+
++func nextAfterClose(groups []grouping.GroupedWindows, target, options string) string {
++	flags := make(map[string]bool)
++	for _, line := range strings.Split(options, "\n") {
++		if key, ok := strings.CutSuffix(line, " 1"); ok {
++			flags[key] = true
++		}
++	}
++	collapsed := make(map[string]bool)
++	for _, group := range groups {
++		collapsed[group.Name] = flags["@tabby_grp_collapsed_"+strings.ReplaceAll(group.Name, " ", "_")]
++	}
++	order := grouping.SidebarWindowOrder(groups, collapsed, target)
++	if len(order) < 2 {
++		// Everything else is collapsed. Still select by order.
++		order = grouping.SidebarWindowOrder(groups, nil, target)
++	}
++	current := slices.Index(order, target)
++	if current < 0 || len(order) < 2 {
++		return ""
++	}
++	return order[(current+1)%len(order)]
++}
++
++func closeWindow(win, client string) error {
++	kill := []string{"kill-window", "-t", win}
++	if client == "" {
++		return tmux.Cmd(kill...).Run()
++	}
++	info, err := tmux.Cmd("display-message", "-c", client, "-p", "#{session_id}|#{window_id}").Output()
++	session, active, ok := strings.Cut(strings.TrimSpace(string(info)), "|")
++	if err != nil || !ok || active != win {
++		return tmux.Cmd(kill...).Run()
++	}
++	tmux.SetSessionTarget(session)
++	windows, err := tmux.ListWindows()
++	if err != nil {
++		return tmux.Cmd(kill...).Run()
++	}
++	cfg, err := config.LoadConfig(config.DefaultConfigPath())
++	if err != nil {
++		cfg = config.DefaultConfig()
++	}
++	options, _ := tmux.Cmd("show-options", "-t", session).Output()
++	next := nextAfterClose(grouping.GroupWindows(windows, cfg.Groups), win, string(options))
++	if next == "" {
++		return tmux.Cmd(kill...).Run()
++	}
++	// Queue both operations together so tmux keeps the selected successor
++	// when it removes the old window and renumbers the remaining indices.
++	args := []string{"switch-client", "-c", client, "-t", session + ":" + next, ";"}
++	return tmux.Cmd(append(args, kill...)...).Run()
++}
++
+ // ── entry point ─────────────────────────────────────────────────────────
+
+ // Run is the render-dispatch entry point. It starts the TUI, then — if the
+@@ -323,6 +379,7 @@ func Run(args []string) int {
+ 	fs := flag.NewFlagSet("close-confirm", flag.ContinueOnError)
+ 	fs.SetOutput(os.Stderr)
+ 	target := fs.String("target", "", "tmux window id to close on confirm")
++	client := fs.String("client", "", "select the next tab for this tmux client on confirm")
+ 	if err := fs.Parse(args); err != nil {
+ 		return 2
+ 	}
+@@ -369,8 +426,8 @@ func Run(args []string) int {
+
+ 	if fm, ok := finalModel.(model); ok && fm.confirmed {
+ 		// Perform the kill outside the TUI so the terminal is already reset.
+-		if err := tmux.Cmd("kill-window", "-t", win).Run(); err != nil {
+-			fmt.Fprintf(os.Stderr, "close-confirm: kill-window: %v\n", err)
++		if err := closeWindow(win, *client); err != nil {
++			fmt.Fprintf(os.Stderr, "close-confirm: %v\n", err)
+ 			return 1
+ 		}
+ 	}
 diff --git a/cmd/tabby/internal/daemon/agent_menu.go b/cmd/tabby/internal/daemon/agent_menu.go
 new file mode 100644
-index 0000000..229176c
+index 0000000..73a47cf
 --- /dev/null
 +++ b/cmd/tabby/internal/daemon/agent_menu.go
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,169 @@
 +package daemon
 +
 +import (
@@ -18,7 +127,15 @@ index 0000000..229176c
 +	"github.com/brendandebeasi/tabby/pkg/daemon"
 +)
 +
-+type agentMenuAction struct{ Scope, Target, Action string }
++type agentMenuAction struct {
++	Scope, Target, Action string
++	Position              *menuPosition `json:",omitempty"`
++}
++
++func (a agentMenuAction) item(label, key string) []string {
++	data, _ := json.Marshal(a)
++	return []string{label, key, "agent-menu:" + base64.StdEncoding.EncodeToString(data)}
++}
 +
 +func (c *Coordinator) agentMenuWindows(scope, target string) []string {
 +	var ids []string
@@ -74,8 +191,11 @@ index 0000000..229176c
 +	}
 +	args := append([]string{"display-menu", "-T", title}, pos.args()...)
 +	for _, item := range []struct{ label, key, action string }{{label, "m", action}, {"↑", "u", "up"}, {"↓", "d", "down"}} {
-+		data, _ := json.Marshal(agentMenuAction{scope, target, item.action})
-+		args = append(args, item.label, item.key, "agent-menu:"+base64.StdEncoding.EncodeToString(data))
++		args = append(args, (agentMenuAction{Scope: scope, Target: target, Action: item.action}).item(item.label, item.key)...)
++	}
++	if scope == "group" && c.projectTagKey(target) != "" {
++		item := agentMenuAction{Scope: scope, Target: target, Action: "tag-menu", Position: &pos}
++		args = append(args, item.item("Цвет метки →", "t")...)
 +	}
 +	c.executeOrSendMenu(clientID, args, pos)
 +}
@@ -89,13 +209,25 @@ index 0000000..229176c
 +	if json.Unmarshal(data, &a) != nil {
 +		return
 +	}
++	if a.Scope == "group" {
++		if a.Action == "tag-menu" && a.Position != nil {
++			c.showProjectTagMenu(clientID, a.Target, *a.Position)
++			return
++		}
++		if tag, ok := strings.CutPrefix(a.Action, "tag:"); ok {
++			if err := c.setProjectTag(a.Target, tag); err != nil {
++				logEvent("PROJECT_TAG_ERROR group=%s error=%v", a.Target, err)
++			}
++			return
++		}
++	}
 +	if a.Action == "sleep" || a.Action == "wake" {
 +		ids := c.agentMenuWindows(a.Scope, a.Target)
 +		if len(ids) == 0 {
 +			return
 +		}
 +		home, _ := os.UserHomeDir()
-+		args := append([]string{filepath.Join(home, "Projects/_environment/agent-terminal/memory.py"), a.Action}, ids...)
++		args := append([]string{filepath.Join(home, "Projects/_environment/slon/desktop/memory.py"), a.Action}, ids...)
 +		// Child inherits this daemon's tmux socket; pageout never blocks the UI loop.
 +		go func() {
 +			out, err := exec.Command("python3", args...).CombinedOutput()
@@ -260,19 +392,35 @@ index 0000000..f8758aa
 +	return updated
 +}
 diff --git a/cmd/tabby/internal/daemon/coordinator.go b/cmd/tabby/internal/daemon/coordinator.go
-index 6217de3..d8819bd 100644
+index 6217de3..3f906bf 100644
 --- a/cmd/tabby/internal/daemon/coordinator.go
 +++ b/cmd/tabby/internal/daemon/coordinator.go
-@@ -960,7 +960,7 @@ type Coordinator struct {
+@@ -701,6 +701,7 @@ func recordHeartbeat() {
+
+ // Coordinator manages centralized state and rendering for all renderers
+ type Coordinator struct {
++	projectTags map[string]string // project directory -> palette ID
+ 	// Shared state
+ 	windows         []tmux.Window
+ 	grouped         []grouping.GroupedWindows
+@@ -960,7 +961,7 @@ type Coordinator struct {
  	aiBellUntil   map[string]int64 // window ID → unix timestamp when bell expires (window-level)
  	bellDismissed map[string]bool  // window ID → bell viewed and dismissed; suppresses stale tmux window_bell_flag
  	aiWorking     map[string]bool  // pane ID → pane body showed a live progress line (cached, see paneWorking)
 -	aiWorkingAt map[string]int64 // pane ID → unix timestamp aiWorking was last measured
 +	aiWorkingAt   map[string]int64 // pane ID → unix timestamp aiWorking was last measured
- 
+
  	// Callback to sync sidebar client widths in the server's client map.
  	// Called after a width change (e.g. grow/shrink) to update server-side Width
-@@ -4243,11 +4243,39 @@ func (c *Coordinator) windowDirCode(win tmux.Window) string {
+@@ -1794,6 +1795,7 @@ func NewCoordinator(sessionID string) *Coordinator {
+ 	// Load pet state from shared file
+ 	c.loadPetState()
+ 	c.loadCWDColors()
++	c.loadProjectTags()
+
+ 	// Initialize LLM if thoughts are enabled
+ 	if cfg.Widgets.Pet.Thoughts {
+@@ -4243,11 +4245,46 @@ func (c *Coordinator) windowDirCode(win tmux.Window) string {
  // summary for AI-tool windows in ai_summary_only mode. $HOME / unresolved
  // windows (no code) fall back to the plain window name. The render may word-wrap
  // this across up to MaxLines rows; it does NOT apply SSH-host or icon decoration.
@@ -291,7 +439,8 @@ index 6217de3..d8819bd 100644
  	if isRawWindowID(name) {
  		name = "~" // automatic-rename hasn't fired yet
  	}
-+	// Local UI: use the terminal title supplied by Codex instead of a directory code.
++	// Local UI: use the title the program set (Codex task, Grok session)
++	// instead of the project directory. The group already names the project.
 +	if win.NameLocked && !isGenericTabName(win.Name) {
 +		return name
 +	}
@@ -302,6 +451,9 @@ index 6217de3..d8819bd 100644
 +		}
 +	}
 +	for _, pane := range win.Panes {
++		if isAuxiliaryPane(pane) {
++			continue
++		}
 +		if pane.Command == "codex" && strings.TrimSpace(pane.Title) != "" {
 +			title := strings.TrimSpace(pane.Title)
 +			if suffix := " | " + filepath.Base(pane.CurrentPath); strings.HasSuffix(title, suffix) {
@@ -309,12 +461,15 @@ index 6217de3..d8819bd 100644
 +			}
 +			return title
 +		}
++		if title := grokTabTitle(pane); title != "" {
++			return title
++		}
 +	}
  	summary := strings.TrimSpace(win.AITitle)
- 
+
  	// 1. A hard user rename is the strongest signal: show it verbatim. (A generic
-@@ -4299,6 +4327,9 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
- 
+@@ -4299,6 +4336,9 @@ func (c *Coordinator) composeTabBaseName(win tmux.Window) string {
+
  	// 3. No summary yet (fresh tab, auto_generate off, or LLM unavailable): show
  	//    the deterministic project code. Upgrades to "CODE summary" next tick.
 +	if name != "" {
@@ -323,7 +478,96 @@ index 6217de3..d8819bd 100644
  	if dirCode != "" {
  		return dirCode
  	}
-@@ -4689,7 +4720,7 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+@@ -4382,26 +4422,44 @@ func wrapTabLabel(text string, line1Width, contWidth, maxLines int) []string {
+ 		return w
+ 	}
+
+-	// Wrap at the CHARACTER, not the word: fill each line rune-by-rune up to its
+-	// budget, then break — even mid-word. A space that would land at the start of a
+-	// wrapped line is dropped so continuation rows don't begin with a blank.
++	// Break on spaces so a tab keeps the program's title readable. Filling
++	// the line rune-by-rune and then backing up to the previous space cuts
++	// the next word ("роутере" → "роут" / "ере"). Place whole words, and
++	// hard-split only a word that is wider than the line it lands on.
+ 	var lines []string
+ 	cur := ""
+-	for _, r := range text {
+-		if lipgloss.Width(cur+string(r)) > budgetFor(len(lines)) && cur != "" {
+-			lines = append(lines, cur)
+-			cur = ""
+-		}
+-		if cur == "" && r == ' ' {
+-			continue
++	fits := func(s string) bool {
++		return lipgloss.Width(s) <= budgetFor(len(lines))
++	}
++	put := func(word string) {
++		for word != "" {
++			gap := ""
++			if cur != "" {
++				gap = " "
++			}
++			if fits(cur + gap + word) {
++				cur += gap + word
++				return
++			}
++			if cur != "" {
++				lines = append(lines, cur)
++				cur = ""
++				continue
++			}
++			prefix, rest := takeWidth(word, budgetFor(len(lines)))
++			if rest == "" {
++				cur = prefix
++				return
++			}
++			lines = append(lines, prefix)
++			word = rest
+ 		}
+-		cur += string(r)
+ 	}
+-	if cur != "" {
+-		lines = append(lines, cur)
++	for _, word := range strings.Fields(text) {
++		put(word)
+ 	}
+-	if len(lines) == 0 {
+-		lines = []string{""}
++	if cur != "" || len(lines) == 0 {
++		lines = append(lines, cur)
+ 	}
+ 	if len(lines) <= maxLines {
+ 		return lines
+@@ -4425,6 +4483,28 @@ func wrapTabLabel(text string, line1Width, contWidth, maxLines int) []string {
+ 	return kept
+ }
+
++// takeWidth splits s into a prefix of at most width columns and the rest.
++// A single rune wider than width is returned whole so the caller makes progress.
++func takeWidth(s string, width int) (string, string) {
++	if width < 1 {
++		width = 1
++	}
++	var b strings.Builder
++	for _, r := range s {
++		next := b.String() + string(r)
++		if lipgloss.Width(next) > width {
++			if b.Len() == 0 {
++				one := string(r)
++				return one, strings.TrimPrefix(s, one)
++			}
++			prefix := b.String()
++			return prefix, s[len(prefix):]
++		}
++		b.WriteRune(r)
++	}
++	return s, ""
++}
++
+ func (c *Coordinator) getCWDColorMapping(cwd string) (CWDColorMapping, bool) {
+ 	normalized := normalizeCWD(cwd)
+ 	if normalized == "" {
+@@ -4689,7 +4769,7 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
  				// in sync. captureCWDIdentity no-ops (no disk write) when unchanged.
  				c.captureCWDIdentity(key, windows[i].Group, windows[i].Pinned)
  			} else if rec, recOK := c.getCWDColorMapping(key); recOK {
@@ -332,7 +576,7 @@ index 6217de3..d8819bd 100644
  					tmuxCmd("set-window-option", "-t", windows[i].ID, "@tabby_group", g).Run()
  					windows[i].Group = g
  				}
-@@ -4735,6 +4766,27 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
+@@ -4735,6 +4815,27 @@ func (c *Coordinator) applyCWDIdentityMappings(windows []tmux.Window) {
  		// ssh). No-ops in the steady state and for a just-seeded window.
  		c.restoreAppearanceOnTransition(&windows[i], akey)
  	}
@@ -358,12 +602,12 @@ index 6217de3..d8819bd 100644
 +		}
 +	}
  }
- 
+
  // remoteHostAppearance returns the color/icon/group configured for an ssh/mosh
-@@ -5279,6 +5331,12 @@ func (c *Coordinator) fetchRefreshSnapshot() *refreshSnapshot {
+@@ -5279,6 +5380,12 @@ func (c *Coordinator) fetchRefreshSnapshot() *refreshSnapshot {
  	}
  	rwParked := time.Now()
- 
+
 +	if discovered := c.discoverLocalProjects(windows); discovered != nil {
 +		newCfg = discovered
 +		c.stateMu.Lock()
@@ -372,8 +616,8 @@ index 6217de3..d8819bd 100644
 +	}
  	c.applyCWDIdentityMappings(windows)
  	rwIdentity := time.Now()
- 
-@@ -5428,7 +5486,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
+
+@@ -5428,7 +5535,9 @@ func (c *Coordinator) applyRefreshSnapshot(snap *refreshSnapshot) {
  		}
  	}
  	for _, op := range pendingMoves {
@@ -384,7 +628,7 @@ index 6217de3..d8819bd 100644
  			tmuxRun("move-window", "-s", op.src, "-t", op.dst)
  			continue
  		}
-@@ -6978,6 +7038,10 @@ func (c *Coordinator) GetWindowsHash() string {
+@@ -6978,6 +7087,10 @@ func (c *Coordinator) GetWindowsHash() string {
  			w.ID, w.Active, len(w.Panes),
  			w.Busy, w.Input, w.Bell, w.Activity, w.Silence,
  			w.Collapsed, w.CustomColor, w.Group, w.Last)
@@ -395,7 +639,22 @@ index 6217de3..d8819bd 100644
  		// Include which pane is active within each window
  		for _, p := range w.Panes {
  			if p.Active {
-@@ -9297,7 +9361,7 @@ func (c *Coordinator) executeProfileTransition(newProfile string) {
+@@ -6985,6 +7098,14 @@ func (c *Coordinator) GetWindowsHash() string {
+ 				break
+ 			}
+ 		}
++		// Grok's session name is not part of the window name. Include the
++		// stable title so the sidebar repaints when it appears or changes,
++		// without following the spinner.
++		for _, p := range w.Panes {
++			if title := grokTabTitle(p); title != "" {
++				hash += ":gt:" + title
++			}
++		}
+ 	}
+ 	return hash
+ }
+@@ -9297,7 +9418,7 @@ func (c *Coordinator) executeProfileTransition(newProfile string) {
  			if c.OnKillPhoneWindowHeaders != nil {
  				c.OnKillPhoneWindowHeaders()
  			}
@@ -404,30 +663,107 @@ index 6217de3..d8819bd 100644
  				c.sidebarHidden = false
  				c.restoreSidebarPanes()
  				coordinatorDebugLog.Printf("profile transition phone->desktop: auto-restored stashed sidebars")
-@@ -10588,6 +10652,9 @@ func (c *Coordinator) selectNeighborWindowFrom(currentWindowID string, delta int
- 		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
- 			continue
+@@ -10579,44 +10700,10 @@ func (c *Coordinator) selectNeighborWindow(delta int) {
+ }
+
+ func (c *Coordinator) selectNeighborWindowFrom(currentWindowID string, delta int, trigger string) {
+-	c.stateMu.RLock()
+-	wins := make([]string, 0, len(c.windows))
+-	unfiltered := make([]string, 0, len(c.windows))
+-	active := ""
+-	srcID := strings.TrimSpace(currentWindowID)
+-	for _, w := range c.windows {
+-		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
+-			continue
+-		}
+-		unfiltered = append(unfiltered, w.ID)
+-		// Skip minimized windows unless it's the one we're cycling from —
+-		// keeping the source in the list lets modulo arithmetic land on a
+-		// sensible neighbor when the user is on a minimized window itself.
+-		if w.Minimized && w.ID != srcID && !w.Active {
+-			continue
+-		}
+-		wins = append(wins, w.ID)
+-		if w.Active {
+-			active = w.ID
+-		}
+-	}
+-	// If every window is minimized, fall back to the unfiltered list so the
+-	// user can still cycle.
+-	if len(wins) == 0 {
+-		wins = unfiltered
+-	}
+-	c.stateMu.RUnlock()
+-
+-	if len(wins) == 0 {
+-		logEvent("WINDOW_NAV_SKIP reason=no_windows delta=%d", delta)
+-		return
+-	}
+-	if len(wins) == 1 {
+-		// Nothing to cycle to.
+-		logEvent("WINDOW_NAV_SKIP reason=single_window delta=%d only=%s", delta, wins[0])
+-		return
++	active := strings.TrimSpace(currentWindowID)
++	if active == "" {
++		active = c.ActiveWindowID()
+ 	}
+-
+ 	activeTTY := strings.TrimSpace(clientTTYForWindow(currentWindowID))
+ 	if activeTTY == "" {
+ 		if _, _, tty, _, ok := activeClientGeometry(); ok {
+@@ -10624,10 +10711,6 @@ func (c *Coordinator) selectNeighborWindowFrom(currentWindowID string, delta int
  		}
-+		if c.collapsedGroups[w.Group] && w.ID != srcID && !w.Active {
-+			continue
-+		}
- 		unfiltered = append(unfiltered, w.ID)
- 		// Skip minimized windows unless it's the one we're cycling from —
- 		// keeping the source in the list lets modulo arithmetic land on a
-@@ -10698,6 +10765,9 @@ func (c *Coordinator) selectNeighborWindowPerClient(sourceWindowID string, delta
- 		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
- 			continue
- 		}
-+		if c.collapsedGroups[w.Group] && w.ID != src && !w.Active {
-+			continue
-+		}
- 		unfiltered = append(unfiltered, w.ID)
- 		if w.Minimized && w.ID != src && !w.Active {
- 			continue
-@@ -11073,6 +11143,11 @@ func sidebarIsStashed() bool {
+ 	}
+
+-	if strings.TrimSpace(currentWindowID) != "" {
+-		active = strings.TrimSpace(currentWindowID)
+-	}
+-
+ 	if active == "" {
+ 		// Same rule as loop.go: with no client tty to ask, fall back to our own
+ 		// session rather than to whatever client tmux last saw.
+@@ -10641,6 +10724,14 @@ func (c *Coordinator) selectNeighborWindowFrom(currentWindowID string, delta int
+ 		active = strings.TrimSpace(string(activeOut))
+ 	}
+
++	c.stateMu.RLock()
++	wins := grouping.SidebarWindowOrder(c.sidebarRenderGroups(), c.collapsedGroups, active)
++	c.stateMu.RUnlock()
++	if len(wins) < 2 {
++		logEvent("WINDOW_NAV_SKIP reason=insufficient_windows delta=%d candidates=%v", delta, wins)
++		return
++	}
++
+ 	idx := -1
+ 	for i, id := range wins {
+ 		if id == active {
+@@ -10692,21 +10783,7 @@ func (c *Coordinator) selectNeighborWindowPerClient(sourceWindowID string, delta
+ 	}
+
+ 	c.stateMu.RLock()
+-	wins := make([]string, 0, len(c.windows))
+-	unfiltered := make([]string, 0, len(c.windows))
+-	for _, w := range c.windows {
+-		if strings.HasPrefix(w.Name, sidebarStashWindowPrefix) {
+-			continue
+-		}
+-		unfiltered = append(unfiltered, w.ID)
+-		if w.Minimized && w.ID != src && !w.Active {
+-			continue
+-		}
+-		wins = append(wins, w.ID)
+-	}
+-	if len(wins) == 0 {
+-		wins = unfiltered
+-	}
++	wins := grouping.SidebarWindowOrder(c.sidebarRenderGroups(), c.collapsedGroups, src)
+ 	c.stateMu.RUnlock()
+
+ 	if len(wins) < 2 {
+@@ -11073,6 +11150,11 @@ func sidebarIsStashed() bool {
  	return has
  }
- 
+
 +func sidebarManuallyHidden() bool {
 +	out, _ := tmuxCmd("show-option", "-gqv", "@agent_sidebar_hidden").Output()
 +	return strings.TrimSpace(string(out)) == "1"
@@ -436,7 +772,7 @@ index 6217de3..d8819bd 100644
  // ReconcileStashedSidebars restores sidebars a phone episode left stashed
  // after the group is back under a desktop-profile owner with no narrow client
  // attached. The transition that should have restored them can be skipped
-@@ -11082,6 +11157,9 @@ func sidebarIsStashed() bool {
+@@ -11082,6 +11164,9 @@ func sidebarIsStashed() bool {
  // the owner-gated watchdog tick so the residue self-heals instead of waiting
  // for a restart.
  func (c *Coordinator) ReconcileStashedSidebars() {
@@ -446,22 +782,78 @@ index 6217de3..d8819bd 100644
  	if c.ActiveClientProfile() == "phone" {
  		return
  	}
-@@ -12494,7 +12572,7 @@ func (c *Coordinator) RenderForClient(clientID string, width, height int) *daemo
+@@ -12494,7 +12579,7 @@ func (c *Coordinator) RenderForClient(clientID string, width, height int) *daemo
  	defer c.stateMu.RUnlock()
- 
+
  	// Generate sidebar header (session name, gear, position toggle, collapse)
 -	headerContent, headerRegions := c.generateSidebarHeader(width, clientID)
 +	headerContent, headerRegions := "", []daemon.ClickableRegion(nil) // project list starts at the top
  	headerLines := strings.Count(headerContent, "\n")
- 
+
  	mainContent, mainRegions, floatLine := c.generateMainContent(clientID, width, height)
-@@ -14703,15 +14781,25 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -12552,7 +12637,7 @@ func (c *Coordinator) RenderForClient(clientID string, width, height int) *daemo
+ 		}
  	}
- 
+
+-	mainContent, mainRegions = trimContentAndRegions(mainContent, mainRegions, maxMainLines)
++	// Keep all rows and click regions so the sidebar can scroll past the viewport.
+ 	mainLines := strings.Count(mainContent, "\n")
+
+ 	// Pad main content to pin bottom widgets to the viewport bottom. When there's
+@@ -12675,46 +12760,6 @@ func (c *Coordinator) RenderForClient(clientID string, width, height int) *daemo
+ 	}
+ }
+
+-func trimContentAndRegions(content string, regions []daemon.ClickableRegion, maxLines int) (string, []daemon.ClickableRegion) {
+-	if maxLines < 0 {
+-		maxLines = 0
+-	}
+-	if content == "" {
+-		return "", nil
+-	}
+-
+-	lines := strings.Split(content, "\n")
+-	hasTrailingNewline := strings.HasSuffix(content, "\n")
+-	if hasTrailingNewline && len(lines) > 0 {
+-		lines = lines[:len(lines)-1]
+-	}
+-
+-	if len(lines) <= maxLines {
+-		return content, regions
+-	}
+-
+-	if maxLines == 0 {
+-		return "", nil
+-	}
+-
+-	trimmedLines := lines[:maxLines]
+-	trimmedContent := strings.Join(trimmedLines, "\n") + "\n"
+-
+-	filteredRegions := make([]daemon.ClickableRegion, 0, len(regions))
+-	maxIdx := maxLines - 1
+-	for _, r := range regions {
+-		if r.StartLine > maxIdx {
+-			continue
+-		}
+-		if r.EndLine > maxIdx {
+-			r.EndLine = maxIdx
+-		}
+-		filteredRegions = append(filteredRegions, r)
+-	}
+-
+-	return trimmedContent, filteredRegions
+-}
+-
+ // abbreviatePath shortens a path for display in the header.
+ // It replaces the home directory with ~ and shows only the last 2-3 path components.
+ func abbreviatePath(path string, maxWidth int) string {
+@@ -14703,15 +14748,25 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+ 	}
+
  	// Persistent "0. Dashboard" entry above the first group.
 -	c.appendDashboardRow(&s, &regions, &currentLine, clientID, width, inactiveFg, activeIndicator)
 +	// Dashboard shortcut hidden: only project groups are shown.
- 
+
  	// Iterate over grouped windows (synthetic remembered list while gathered),
  	// with minimized tabs collected into a muted "Minimized" group at the bottom.
  	grouped := c.sidebarRenderGroups()
@@ -479,13 +871,13 @@ index 6217de3..d8819bd 100644
 +		// Local UI: all groups, including newly created ones, are monochrome.
 +		theme.Bg, theme.Fg = "#383838", "#dedede"
 +		theme.ActiveIndicatorBg = "#8fbd89"
- 
+
  		// Auto-fill missing theme colors with intelligent defaults
  		isDarkBg := c.bgDetector.IsDarkBackground()
-@@ -14722,9 +14810,13 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
- 
+@@ -14722,9 +14777,13 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+
  		isCollapsed := c.collapsedGroups[group.Name]
- 
+
 -		// Group header style
 +		// Highlight the current renderer's project independently of its tab rows.
 +		headerFg, headerBg := inactiveFg, theme.Bg
@@ -496,18 +888,22 @@ index 6217de3..d8819bd 100644
 -			Foreground(lipgloss.Color(inactiveFg)).
 +			Foreground(lipgloss.Color(headerFg)).
  			Bold(true)
- 
+
  		// Collapse indicator
-@@ -14746,6 +14838,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14746,7 +14805,11 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  		if icon != "" {
  			renderedIcon = icon
  		}
 +		renderedIcon = "  " + lipgloss.NewStyle().Foreground(lipgloss.Color("#eeeeee")).Background(lipgloss.Color("#555555")).Render(fmt.Sprintf("〔%d〕", gi+1)) + renderedIcon
  		headerText = " " + headerText
- 
++		if color := projectTagColor(c.projectTags[c.projectTagKey(group.Name)]); color != "" {
++			renderedIcon += " " + paintFg("●", color)
++		}
+
  		// Track group header line
-@@ -14760,7 +14853,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
- 
+ 		groupStartLine := currentLine
+@@ -14760,7 +14823,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+
  		// Render group header
  		{
 -			bg := theme.Bg
@@ -515,7 +911,7 @@ index 6217de3..d8819bd 100644
  			if strings.EqualFold(bg, "transparent") {
  				bg = ""
  			}
-@@ -14771,7 +14864,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14771,7 +14834,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
  				prefix := paintFg(collapseIcon+strings.Repeat(" ", iconPad), disclosureColor)
  				prefixW := uniseg.StringWidth(stripAnsi(prefix))
@@ -524,7 +920,7 @@ index 6217de3..d8819bd 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14806,7 +14899,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14806,7 +14869,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -533,7 +929,7 @@ index 6217de3..d8819bd 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14815,7 +14908,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14815,7 +14878,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// No windows - show header with group tree branch but no collapse icon
  				prefix := " "
  				prefixW := uniseg.StringWidth(prefix)
@@ -542,7 +938,7 @@ index 6217de3..d8819bd 100644
  				restW := width - prefixW - menuBtnW
  				if restW < 1 {
  					restW = 1
-@@ -14845,7 +14938,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14845,7 +14908,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				// Render hamburger menu button with the gradient's DARK tail colour so
  				// the row's right edge continues the shadow instead of popping back to
  				// the base colour.
@@ -551,7 +947,7 @@ index 6217de3..d8819bd 100644
  				if bg != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, gradientTailColor(bg), menuBtnW)
  				}
-@@ -14870,14 +14963,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14870,14 +14933,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  iconWidth,
@@ -568,7 +964,7 @@ index 6217de3..d8819bd 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14887,14 +14980,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14887,14 +14950,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				StartLine: groupStartLine,
  				EndLine:   currentLine - 1,
  				StartCol:  0,
@@ -585,7 +981,7 @@ index 6217de3..d8819bd 100644
  				EndCol:    0,
  				Action:    "group_menu",
  				Target:    group.Name,
-@@ -14956,6 +15049,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -14956,6 +15019,16 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					fgColor = contrastFg(bgColor, false)
  				}
  			}
@@ -602,7 +998,7 @@ index 6217de3..d8819bd 100644
  			// Minimized windows read as dimmed — but NOT when they're the active
  			// (selected) window, so a selected minimized tab still shows its active
  			// state like any other tab. Blend the fg ~50% toward the row bg so the
-@@ -15074,8 +15177,12 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15074,8 +15147,12 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  			displayName, remoteContinuation = c.remoteTabDisplay(win, displayName)
  			// ssh glyph sits ahead of the group marker: "<glyph> <marker> <name>".
  			displayName = composeTabMarker(c.sshTabGlyph(win), effectiveWindowMarker(win.Icon, group.Theme.Icon)) + displayName
@@ -614,28 +1010,28 @@ index 6217de3..d8819bd 100644
 +				baseContent = number + " " + displayName
 +			}
 +			baseContent = strings.NewReplacer("\x1b[0m", paintOpen(fgColor, bgColor, isActive), "\x1b[39m", paintOpen(fgColor, bgColor, isActive)).Replace(baseContent)
- 
+
  			// Add pane count if collapsed
  			if hasPanes && isWindowCollapsed {
-@@ -15085,7 +15192,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15085,7 +15162,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  			// Calculate widths
  			// All windows: indicator(1) + branch first char(1) + [collapse icon or branch second char](1) = 3
  			prefixWidth := 3
 -			menuBtnW := 2 // " ⋮"
 +			menuBtnW := 0 // no context-menu button
  			windowContentWidth := width - prefixWidth - menuBtnW
- 
+
  			// Word-wrap the inline label across up to MaxLines rows. line 1 = the
-@@ -15179,7 +15286,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15179,7 +15256,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  				}
- 
+
  				// Render hamburger menu button with matching background
 -				menuBtn := paintFg(" ⋮", inactiveFg)
 +				menuBtn := paintFg("", inactiveFg)
  				if bgColor != "" {
  					menuBtn = c.applyBackgroundFill(menuBtn, rowEndBg, menuBtnW)
  				}
-@@ -15218,14 +15325,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15218,14 +15295,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  collapseColEnd,
@@ -652,7 +1048,7 @@ index 6217de3..d8819bd 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15235,14 +15342,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15235,14 +15312,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					StartLine: windowStartLine,
  					EndLine:   currentLine - 1,
  					StartCol:  0,
@@ -669,10 +1065,10 @@ index 6217de3..d8819bd 100644
  					EndCol:    0,
  					Action:    "window_menu",
  					Target:    win.ID,
-@@ -15302,7 +15409,10 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15302,7 +15379,10 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  						}
  					}
- 
+
 -					paneNum := fmt.Sprintf("%d.%d", visualNum, pane.Index)
 +					paneNum := ""
 +					if activeGroup {
@@ -681,16 +1077,16 @@ index 6217de3..d8819bd 100644
  					paneLabel := pane.Command
  					if pane.LockedTitle != "" {
  						paneLabel = pane.LockedTitle
-@@ -15426,7 +15536,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15426,7 +15506,7 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  					}
- 
+
  					var paneBtns string
 -					menuBtn := paintFg(" ⋮", inactiveFg)
 +					menuBtn := paintFg("", inactiveFg)
  					paneBtns = menuBtn
  					if paneLineBg != "" {
  						paneBtns = c.applyBackgroundFill(paneBtns, paneRowEndBg, paneMenuW)
-@@ -15438,14 +15548,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
+@@ -15438,14 +15518,14 @@ func (c *Coordinator) generateMainContent(clientID string, width, height int) (s
  						StartLine: paneStartLine,
  						EndLine:   currentLine - 1,
  						StartCol:  0,
@@ -707,10 +1103,10 @@ index 6217de3..d8819bd 100644
  						EndCol:    0,
  						Action:    "pane_menu",
  						Target:    pane.ID,
-@@ -16161,18 +16271,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
+@@ -16161,18 +16241,6 @@ func (c *Coordinator) collectWidgetEntries(clientID string, width int, skipPet,
  		})
  	}
- 
+
 -	// On phone, the window-header button bar already provides prev/next navigation
 -	// (with matching up/down arrows), so the sidebar's dedicated nav buttons would
 -	// be redundant.
@@ -726,10 +1122,10 @@ index 6217de3..d8819bd 100644
  	// Action buttons (new tab, new group, close, touch mode toggle)
  	actionZone := c.config.Sidebar.ActionZone
  	if actionZone == "" {
-@@ -16359,18 +16457,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
+@@ -16359,18 +16427,6 @@ func (c *Coordinator) generateWidgetZones(clientID string, width int, skipPet, s
  	// Render top zone
  	topContent, topRegions := c.renderWidgetZone(topEntries, width)
- 
+
 -	// Add resize buttons to bottom (always last). Hidden on phone where the
 -	// sidebar has no room to shrink/grow and the < / > glyphs would look like
 -	// navigation arrows that duplicate the window-header button bar.
@@ -744,8 +1140,8 @@ index 6217de3..d8819bd 100644
 -
  	// Render bottom zone
  	bottomContent, bottomRegions := c.renderWidgetZone(bottomEntries, width)
- 
-@@ -19128,6 +19214,17 @@ func (c *Coordinator) openColorPicker(clientID, scope, target, title, currentCol
+
+@@ -19128,6 +19184,17 @@ func (c *Coordinator) openColorPicker(clientID, scope, target, title, currentCol
  // handleSemanticAction processes pre-resolved semantic actions from renderers
  // Returns true if window list refresh is needed
  func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputPayload) bool {
@@ -762,10 +1158,10 @@ index 6217de3..d8819bd 100644
 +
  	// Debug logging for semantic actions
  	coordinatorDebugLog.Printf("handleSemanticAction: clientID=%s resolvedAction=%s target=%s", clientID, input.ResolvedAction, input.ResolvedTarget)
- 
-@@ -19250,6 +19347,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
+
+@@ -19250,6 +19317,73 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
  	}
- 
+
  	switch input.ResolvedAction {
 +	case "reorder_group":
 +		ids := strings.Split(input.ResolvedTarget, "\x1f")
@@ -837,7 +1233,7 @@ index 6217de3..d8819bd 100644
  	case "select_window":
  		// While the dashboard is active the sidebar lists the remembered origin
  		// windows (which no longer exist). Clicking one restores everything,
-@@ -19939,10 +20103,12 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
+@@ -19939,10 +20073,12 @@ func (c *Coordinator) handleSemanticAction(clientID string, input *daemon.InputP
  		// toggle sidebar visibility via break-pane stash / join-pane restore,
  		// matching the window-header hamburger path.
  		if sidebarIsStashed() {
@@ -850,10 +1246,10 @@ index 6217de3..d8819bd 100644
  			c.sidebarHidden = true
  			c.hideSidebarPanes()
  			coordinatorDebugLog.Printf("toggle_collapse_sidebar: stashed sidebars")
-@@ -21791,6 +21957,11 @@ func (c *Coordinator) HandleMenuSelect(clientID string, index int) {
+@@ -21791,6 +21927,11 @@ func (c *Coordinator) HandleMenuSelect(clientID string, index int) {
  		return
  	}
- 
+
 +	if strings.HasPrefix(item.Command, "agent-menu:") {
 +		c.runAgentMenu(clientID, strings.TrimPrefix(item.Command, "agent-menu:"))
 +		return
@@ -862,7 +1258,7 @@ index 6217de3..d8819bd 100644
  	if strings.HasPrefix(item.Command, "tabby-marker-picker:") {
  		parts := strings.SplitN(item.Command, ":", 3)
  		if len(parts) == 3 {
-@@ -23395,7 +23566,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
+@@ -23395,7 +23536,7 @@ func (c *Coordinator) writeRemoteNameRow(s *strings.Builder, name string, width
  	// Reserve the same 2-col menu-button area the tab (line 1) reserves, and
  	// gradient over the SAME width, so the wrapped row's gradient lines up
  	// column-for-column with line 1 instead of stretching 2 cols wider.
@@ -871,9 +1267,9 @@ index 6217de3..d8819bd 100644
  	avail := width - leadingW - menuBtnW
  	if avail < 1 {
  		avail = 1
-@@ -23566,6 +23737,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
+@@ -23566,6 +23707,9 @@ func gradientColumns(fromHex, toHex string, width int) []string {
  }
- 
+
  func (c *Coordinator) applyGradientFill(content, fromHex, toHex string, width int) string {
 +	if c.config.Sidebar.Theme == "dark" {
 +		return c.applyBackgroundFill(content, toHex, width)
@@ -881,6 +1277,138 @@ index 6217de3..d8819bd 100644
  	if width < 1 || strings.Contains(content, "\n") ||
  		len(fromHex) != 7 || fromHex[0] != '#' || len(toHex) != 7 || toHex[0] != '#' {
  		return c.applyBackgroundFill(content, fromHex, width)
+diff --git a/cmd/tabby/internal/daemon/coordinator_render_test.go b/cmd/tabby/internal/daemon/coordinator_render_test.go
+index 82a8924..79d28b7 100644
+--- a/cmd/tabby/internal/daemon/coordinator_render_test.go
++++ b/cmd/tabby/internal/daemon/coordinator_render_test.go
+@@ -1,6 +1,7 @@
+ package daemon
+
+ import (
++	"fmt"
+ 	"strings"
+ 	"sync"
+ 	"testing"
+@@ -36,6 +37,27 @@ func TestRenderForClient_SmallHeight(t *testing.T) {
+ 	assert.NotNil(t, payload)
+ }
+
++func TestRenderForClientKeepsOverflowForScroll(t *testing.T) {
++	c := newRenderCoordinator(t)
++	windows := make([]tmux.Window, 0, 40)
++	for i := 0; i < 40; i++ {
++		windows = append(windows, testWindow(fmt.Sprintf("project-%02d", i), i == 0, "bash"))
++	}
++	c.stateMu.Lock()
++	c.windows = windows
++	c.grouped = []grouping.GroupedWindows{{
++		Name:    "Default",
++		Theme:   config.Theme{Bg: "#2c3e50", Fg: "#ecf0f1"},
++		Windows: windows,
++	}}
++	c.stateMu.Unlock()
++
++	const height = 8
++	payload := c.RenderForClient("test-client", 30, height)
++	assert.NotNil(t, payload)
++	assert.Greater(t, payload.TotalLines, height, "tabs that do not fit must stay in the payload so the sidebar can scroll")
++}
++
+ func TestRenderForClient_SmallWidth(t *testing.T) {
+ 	c := newRenderCoordinator(t)
+ 	payload := c.RenderForClient("test-client", 2, 24)
+diff --git a/cmd/tabby/internal/daemon/coordinator_state_test.go b/cmd/tabby/internal/daemon/coordinator_state_test.go
+index c4801b9..07e3007 100644
+--- a/cmd/tabby/internal/daemon/coordinator_state_test.go
++++ b/cmd/tabby/internal/daemon/coordinator_state_test.go
+@@ -676,22 +676,22 @@ func TestWrapTabLabel(t *testing.T) {
+ 	// Single line when it fits.
+ 	assert.Equal(t, []string{"1. TB ok"}, wrapTabLabel("1. TB ok", 20, 20, 2))
+
+-	// Wraps at the CHARACTER (not word) across 2 lines; overflow truncates with "…".
+-	got := wrapTabLabel("1. INF setting sidebar", 8, 10, 2)
+-	assert.Equal(t, []string{"1. INF s", "etting si" + tabOverflowMarker}, got)
++	// Whole words. The next word starts the continuation, and a cut-off
++	// remainder is marked on the last allowed line.
++	assert.Equal(t, []string{"1. INF", "setting" + tabOverflowMarker}, wrapTabLabel("1. INF setting sidebar", 8, 10, 2))
++	assert.Equal(t, []string{"1. INF", "setting"}, wrapTabLabel("1. INF setting", 8, 10, 2))
++	assert.Equal(t, []string{"1. AAA", "bbb" + tabOverflowMarker}, wrapTabLabel("1. AAA bbb ccc ddd eee", 6, 6, 2))
+
+-	// Char-wrap fills line 0 to its budget, continues on line 1.
+-	assert.Equal(t, []string{"1. INF s", "etting"}, wrapTabLabel("1. INF setting", 8, 10, 2))
++	// maxLines=1 behaves like single-line truncation.
++	assert.Equal(t, []string{"1. INF" + tabOverflowMarker}, wrapTabLabel("1. INF setting sidebar", 8, 8, 1))
+
+-	// Overflow past maxLines truncates the last line with "…".
+-	got2 := wrapTabLabel("1. AAA bbb ccc ddd eee", 6, 6, 2)
+-	assert.Len(t, got2, 2)
+-	assert.Contains(t, got2[1], tabOverflowMarker)
++	// A Cyrillic title breaks before the last word, not inside it.
++	assert.Equal(t, []string{"Закрепить IP телефона в", "роутере"}, wrapTabLabel("Закрепить IP телефона в роутере", 24, 24, 3))
++	assert.Equal(t, []string{"Fix Alacritty tab titles", "from Grok programs"}, wrapTabLabel("Fix Alacritty tab titles from Grok programs", 28, 28, 3))
+
+-	// maxLines=1 behaves like single-line truncation.
+-	got3 := wrapTabLabel("1. INF setting sidebar", 8, 8, 1)
+-	assert.Len(t, got3, 1)
+-	assert.Contains(t, got3[0], tabOverflowMarker)
++	// A word wider than its line is hard-split; overflow still gets an ellipsis.
++	assert.Equal(t, []string{"abcd", "efgh", "ij"}, wrapTabLabel("abcdefghij", 4, 4, 3))
++	assert.Equal(t, []string{"hello", "wo" + tabOverflowMarker}, wrapTabLabel("hello world", 10, 3, 2))
+ }
+
+ func TestComposeTabBaseName_ConfigOverridesAutoCode(t *testing.T) {
+diff --git a/cmd/tabby/internal/daemon/coordinator_test.go b/cmd/tabby/internal/daemon/coordinator_test.go
+index 7cb61cb..4b7484d 100644
+--- a/cmd/tabby/internal/daemon/coordinator_test.go
++++ b/cmd/tabby/internal/daemon/coordinator_test.go
+@@ -1,10 +1,6 @@
+ package daemon
+
+-import (
+-	"testing"
+-
+-	"github.com/brendandebeasi/tabby/pkg/daemon"
+-)
++import "testing"
+
+ // TestHeaderColorsStruct verifies the HeaderColors struct has expected fields
+ func TestHeaderColorsStruct(t *testing.T) {
+@@ -53,35 +49,3 @@ func TestCollapsedHeightMinimum(t *testing.T) {
+ 		t.Errorf("Collapsed height %d is less than tmux minimum of 1", collapsedHeight)
+ 	}
+ }
+-
+-func TestTrimContentAndRegions(t *testing.T) {
+-	content := "a\nb\nc\nd\n"
+-	regions := []daemon.ClickableRegion{
+-		{StartLine: 0, EndLine: 0, Action: "one"},
+-		{StartLine: 2, EndLine: 3, Action: "two"},
+-		{StartLine: 4, EndLine: 4, Action: "drop"},
+-	}
+-
+-	trimmed, trimmedRegions := trimContentAndRegions(content, regions, 3)
+-
+-	if trimmed != "a\nb\nc\n" {
+-		t.Fatalf("unexpected trimmed content: %q", trimmed)
+-	}
+-	if len(trimmedRegions) != 2 {
+-		t.Fatalf("expected 2 regions, got %d", len(trimmedRegions))
+-	}
+-	if trimmedRegions[1].StartLine != 2 || trimmedRegions[1].EndLine != 2 {
+-		t.Fatalf("expected second region clamped to line 2, got start=%d end=%d", trimmedRegions[1].StartLine, trimmedRegions[1].EndLine)
+-	}
+-}
+-
+-func TestTrimContentAndRegionsZeroLines(t *testing.T) {
+-	trimmed, trimmedRegions := trimContentAndRegions("a\nb\n", []daemon.ClickableRegion{{StartLine: 0, EndLine: 0}}, 0)
+-
+-	if trimmed != "" {
+-		t.Fatalf("expected empty content, got %q", trimmed)
+-	}
+-	if len(trimmedRegions) != 0 {
+-		t.Fatalf("expected no regions, got %d", len(trimmedRegions))
+-	}
+-}
 diff --git a/cmd/tabby/internal/daemon/dashboard.go b/cmd/tabby/internal/daemon/dashboard.go
 index e898950..18e640d 100644
 --- a/cmd/tabby/internal/daemon/dashboard.go
@@ -901,9 +1429,395 @@ index e898950..18e640d 100644
 -	inactiveBg := lightenHex(activeBg, 0.60)
 +	activeBg = "#303438" // Local UI: color is reserved for group labels.
 +	inactiveBg := "#303438"
- 
+
  	// Make the border TEXT contrast-aware against its own border bg, so the pane
  	// titlebar reads the same as the sidebar tab (dark text on a light tab colour,
+diff --git a/cmd/tabby/internal/daemon/grok_title.go b/cmd/tabby/internal/daemon/grok_title.go
+new file mode 100644
+index 0000000..1fe19a3
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/grok_title.go
+@@ -0,0 +1,238 @@
++package daemon
++
++import (
++	"encoding/json"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"sync"
++	"time"
++	"unicode/utf8"
++
++	"github.com/brendandebeasi/tabby/pkg/tmux"
++)
++
++// grokSummaryTitle reads the session title Grok stored for the process in a
++// pane. Tests replace it. Production walks the shell's child and summary.json.
++var grokSummaryTitle = readGrokGeneratedTitle
++
++type grokTitleCacheEntry struct {
++	title string
++	at    time.Time
++}
++
++var grokTitleCache = struct {
++	sync.Mutex
++	m map[int]grokTitleCacheEntry
++}{m: map[int]grokTitleCacheEntry{}}
++
++// grokTabTitle is the name Grok gives its own session. A manual sidebar rename
++// is handled by the caller. Spinner, activity and the trailing "grok" brand
++// are not the session name. When the live title is cut off to fit the pane,
++// the full name is taken from the session file.
++func grokTabTitle(pane tmux.Pane) string {
++	if pane.Command != "grok" && !strings.HasSuffix(pane.Command, "/grok") {
++		return ""
++	}
++	return chooseGrokTitle(grokSessionTitleFromOSC(pane.Title), cachedGrokSummaryTitle(pane.PID))
++}
++
++func chooseGrokTitle(osc, disk string) string {
++	osc = strings.TrimSpace(osc)
++	disk = strings.TrimSpace(disk)
++	if osc == "" {
++		return disk
++	}
++	if disk == "" {
++		return osc
++	}
++	// Grok ends a title it had to shorten with an ellipsis. Use the stored
++	// name only when it is the same title, not a different renamed session.
++	for _, mark := range []string{"…", "..."} {
++		if strings.HasSuffix(osc, mark) {
++			prefix := strings.TrimRight(strings.TrimSuffix(osc, mark), " .")
++			if prefix != "" && strings.HasPrefix(disk, prefix) {
++				return disk
++			}
++		}
++	}
++	return osc
++}
++
++func cachedGrokSummaryTitle(pid int) string {
++	if pid <= 0 {
++		return ""
++	}
++	grokTitleCache.Lock()
++	if e, ok := grokTitleCache.m[pid]; ok && time.Since(e.at) < 2*time.Second {
++		grokTitleCache.Unlock()
++		return e.title
++	}
++	grokTitleCache.Unlock()
++
++	title := strings.TrimSpace(grokSummaryTitle(pid))
++	grokTitleCache.Lock()
++	grokTitleCache.m[pid] = grokTitleCacheEntry{title: title, at: time.Now()}
++	if len(grokTitleCache.m) > 256 {
++		for k, e := range grokTitleCache.m {
++			if time.Since(e.at) >= 2*time.Second {
++				delete(grokTitleCache.m, k)
++			}
++		}
++	}
++	grokTitleCache.Unlock()
++	return title
++}
++
++// grokSessionTitleFromOSC pulls the session-name item out of Grok's terminal
++// title. Default items are action-required, spinner, activity, session-name
++// and "grok", joined with " - ". Activity is the first remaining segment;
++// the session name is everything after it, so the name itself may contain " - ".
++func grokSessionTitleFromOSC(title string) string {
++	title = strings.TrimSpace(title)
++	if title == "" || title == "grok" {
++		return ""
++	}
++	if before, ok := strings.CutSuffix(title, " - grok"); ok {
++		title = strings.TrimSpace(before)
++	}
++	title = stripGrokChrome(title)
++	if title == "" || isGrokStatus(title) {
++		return ""
++	}
++	// The first segment is the live activity. The session name is the rest,
++	// which may itself contain " - ".
++	if _, name, ok := strings.Cut(title, " - "); ok {
++		name = strings.TrimSpace(name)
++		if name == "" || isGrokStatus(name) {
++			return ""
++		}
++		return name
++	}
++	return title
++}
++
++func stripGrokChrome(title string) string {
++	for title != "" {
++		r, size := utf8.DecodeRuneInString(title)
++		if r != utf8.RuneError && isGrokSpinner(r) {
++			rest := strings.TrimSpace(title[size:])
++			if strings.HasPrefix(rest, "- ") {
++				title = strings.TrimSpace(rest[2:])
++				continue
++			}
++			if rest == "" {
++				return ""
++			}
++		}
++		lower := strings.ToLower(title)
++		stripped := false
++		for _, prefix := range []string{"action required", "approval required"} {
++			if strings.HasPrefix(lower, prefix) {
++				title = strings.TrimSpace(title[len(prefix):])
++				if strings.HasPrefix(title, "- ") {
++					title = strings.TrimSpace(title[2:])
++				}
++				stripped = true
++				break
++			}
++		}
++		if !stripped {
++			break
++		}
++	}
++	return strings.TrimSpace(title)
++}
++
++func isGrokSpinner(r rune) bool {
++	return (r >= 0x2800 && r <= 0x28FF) || (r >= 0x25D0 && r <= 0x25D3)
++}
++
++func isGrokStatus(s string) bool {
++	switch strings.ToLower(strings.TrimSpace(s)) {
++	case "waiting for response…", "waiting for response...", "waiting for response",
++		"working", "thinking", "compacting", "action required", "approval required":
++		return true
++	default:
++		return false
++	}
++}
++
++func readGrokGeneratedTitle(shellPID int) string {
++	if shellPID <= 0 {
++		return ""
++	}
++	for _, pid := range append(childPIDs(shellPID), shellPID) {
++		comm, err := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/comm")
++		if err != nil || strings.TrimSpace(string(comm)) != "grok" {
++			continue
++		}
++		dir := grokSessionDir(pid)
++		if dir == "" {
++			continue
++		}
++		data, err := os.ReadFile(filepath.Join(dir, "summary.json"))
++		if err != nil {
++			continue
++		}
++		if title := generatedTitleFromSummary(data); title != "" {
++			return title
++		}
++	}
++	return ""
++}
++
++func childPIDs(ppid int) []int {
++	raw, err := os.ReadFile("/proc/" + strconv.Itoa(ppid) + "/task/" + strconv.Itoa(ppid) + "/children")
++	if err != nil {
++		return nil
++	}
++	var pids []int
++	for _, field := range strings.Fields(string(raw)) {
++		pid, err := strconv.Atoi(field)
++		if err == nil && pid > 0 {
++			pids = append(pids, pid)
++		}
++	}
++	return pids
++}
++
++func grokSessionDir(pid int) string {
++	fdDir := "/proc/" + strconv.Itoa(pid) + "/fd"
++	entries, err := os.ReadDir(fdDir)
++	if err != nil {
++		return ""
++	}
++	for _, entry := range entries {
++		target, err := os.Readlink(filepath.Join(fdDir, entry.Name()))
++		if err != nil {
++			continue
++		}
++		if dir := sessionDirFromLink(target); dir != "" {
++			return dir
++		}
++	}
++	return ""
++}
++
++func sessionDirFromLink(target string) string {
++	const marker = "/.grok/sessions/"
++	if !strings.Contains(target, marker) || !strings.HasSuffix(target, "/events.jsonl") {
++		return ""
++	}
++	if strings.Contains(target, "/subagents/") {
++		return ""
++	}
++	return filepath.Dir(target)
++}
++
++func generatedTitleFromSummary(data []byte) string {
++	var summary struct {
++		GeneratedTitle string `json:"generated_title"`
++	}
++	if err := json.Unmarshal(data, &summary); err != nil {
++		return ""
++	}
++	return strings.TrimSpace(summary.GeneratedTitle)
++}
+diff --git a/cmd/tabby/internal/daemon/grok_title_test.go b/cmd/tabby/internal/daemon/grok_title_test.go
+new file mode 100644
+index 0000000..7a6c5df
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/grok_title_test.go
+@@ -0,0 +1,91 @@
++package daemon
++
++import (
++	"testing"
++
++	"github.com/brendandebeasi/tabby/pkg/tmux"
++	"github.com/stretchr/testify/assert"
++)
++
++func TestGrokSessionTitleFromOSC(t *testing.T) {
++	cases := []struct {
++		title, want string
++	}{
++		{"grok", ""},
++		{"", ""},
++		{"⠋ - Waiting for response… - Проверка ВМ Windows 10 и 11 на сервере - grok", "Проверка ВМ Windows 10 и 11 на сервере"},
++		{"⠴ - Compare session titles with live OSC tit… - Fix Alacritty tab titles from Grok prog… - grok", "Fix Alacritty tab titles from Grok prog…"},
++		{"Backup router and add RDP port forward... - Проверка ВМ Windows 10 и 11 на сервере - grok", "Проверка ВМ Windows 10 и 11 на сервере"},
++		{"⠹ - Running tests - Fix login - auth bug - grok", "Fix login - auth bug"},
++		{"Проверка ВМ Windows 10 и 11 на сервере - grok", "Проверка ВМ Windows 10 и 11 на сервере"},
++		{"⠋ - Waiting for response… - grok", ""},
++		{"Action required - Проверка ВМ - grok", "Проверка ВМ"},
++	}
++	for _, tc := range cases {
++		t.Run(tc.title, func(t *testing.T) {
++			assert.Equal(t, tc.want, grokSessionTitleFromOSC(tc.title))
++		})
++	}
++}
++
++func TestChooseGrokTitleCompletesTruncation(t *testing.T) {
++	full := "Fix Alacritty tab titles from Grok programs"
++	assert.Equal(t, full, chooseGrokTitle("Fix Alacritty tab titles from Grok prog…", full))
++	assert.Equal(t, "Create ob@redctar.ru mailbox on NetAngels", chooseGrokTitle("Create ob@redctar.ru mailbox on NetAnge…", "Create ob@redctar.ru mailbox on NetAngels"))
++	// A complete live title wins, including a rename that is not the stored one.
++	assert.Equal(t, "Новое имя", chooseGrokTitle("Новое имя", full))
++	assert.Equal(t, full, chooseGrokTitle("", full))
++	assert.Equal(t, "Короткое", chooseGrokTitle("Короткое", ""))
++}
++
++func TestGeneratedTitleFromSummary(t *testing.T) {
++	assert.Equal(t, "Проверка ВМ", generatedTitleFromSummary([]byte(`{"generated_title":"Проверка ВМ","session_summary":"другое"}`)))
++	assert.Equal(t, "", generatedTitleFromSummary([]byte(`{"generated_title":null}`)))
++	assert.Equal(t, "", generatedTitleFromSummary([]byte(`{`)))
++}
++
++func TestSessionDirFromLink(t *testing.T) {
++	link := "/home/bulat/.grok/sessions/%2Fhome%2Fbulat%2FProjects%2Fturborand/01a1eed4/events.jsonl"
++	assert.Equal(t, "/home/bulat/.grok/sessions/%2Fhome%2Fbulat%2FProjects%2Fturborand/01a1eed4", sessionDirFromLink(link))
++	assert.Equal(t, "", sessionDirFromLink("/home/bulat/.grok/sessions/x/01/terminal/call.log"))
++	assert.Equal(t, "", sessionDirFromLink("/home/bulat/.grok/sessions/x/01/subagents/aa/events.jsonl"))
++}
++
++func TestComposeTabBaseNameUsesGrokSessionTitle(t *testing.T) {
++	c := &Coordinator{}
++	w := tmux.Window{
++		Name: "turborand",
++		Panes: []tmux.Pane{{
++			Command:     "grok",
++			Title:       "⠋ - Waiting for response… - Проверка ВМ Windows 10 и 11 на сервере - grok",
++			CurrentPath: "/home/bulat/Projects/turborand",
++		}},
++	}
++	assert.Equal(t, w.Panes[0].Title, c.composeTabBaseName(w))
++
++	w.NameLocked = true
++	w.Name = "вручную"
++	assert.Equal(t, "вручную", c.composeTabBaseName(w))
++
++	untitled := tmux.Window{Name: "server", Panes: []tmux.Pane{{Command: "grok", Title: "grok"}}}
++	assert.Equal(t, "grok", c.composeTabBaseName(untitled))
++}
++
++func TestGrokTitleChangesRenderHash(t *testing.T) {
++	prev := grokSummaryTitle
++	t.Cleanup(func() { grokSummaryTitle = prev })
++	grokTitleCache.Lock()
++	grokTitleCache.m = map[int]grokTitleCacheEntry{}
++	grokTitleCache.Unlock()
++
++	grokSummaryTitle = func(int) string { return "" }
++	c := &Coordinator{windows: []tmux.Window{{
++		ID: "@1", Name: "turborand",
++		Panes: []tmux.Pane{{Command: "grok", PID: 42, Title: "grok"}},
++	}}}
++	before := c.GetWindowsHash()
++	c.windows[0].Panes[0].Title = "⠋ - Waiting for response… - Проверка ВМ - grok"
++	if c.GetWindowsHash() == before {
++		t.Fatal("a new grok session title must repaint the sidebar")
++	}
++}
+diff --git a/cmd/tabby/internal/daemon/loop.go b/cmd/tabby/internal/daemon/loop.go
+index 0c198eb..c5d4220 100644
+--- a/cmd/tabby/internal/daemon/loop.go
++++ b/cmd/tabby/internal/daemon/loop.go
+@@ -152,6 +152,7 @@ type Loop struct {
+ 	// refresh-loop goroutine in main.go onto the loop itself.
+ 	activeWindowID     string
+ 	lastWindowsHash    string
++	lastProjectTagKeys string
+ 	lastStructuralHash string
+ 	lastGitState       string
+ 	lastClientGeom     string
+@@ -929,6 +930,14 @@ func (l *Loop) handleWindowCheckTick() {
+ 		}
+ 		logEvent("WINDOW_CHECK_LIST count=%d ids=%v", len(windows), windowIDs)
+
++		keys := l.coord.projectTagKeys()
++		if keys != l.lastProjectTagKeys && l.deps.SessionID != "" {
++			if err := tmuxCmd("set-option", "-t", l.deps.SessionID, "@tabby_project_tag_keys", keys).Run(); err == nil {
++				l.lastProjectTagKeys = keys
++			}
++		}
++		render := l.coord.loadProjectTags()
++
+ 		if l.coord.OwnsGroupLayout() {
+ 			spawnRenderersForNewWindows(l.server, l.deps.SessionID, windows, l.coord)
+ 			cleanupOrphanedSidebars(windows, l.coord)
+@@ -954,13 +963,14 @@ func (l *Loop) handleWindowCheckTick() {
+ 				ForceWidthSync: false,
+ 				SkipBroadcast:  true,
+ 			})
+-			if res.WindowOps+res.WidthOps+res.HeaderOps > 0 {
+-				l.server.BroadcastRender()
+-			}
++			render = render || res.WindowOps+res.WidthOps+res.HeaderOps > 0
+ 			l.lastWindowCheck = syncKey
+ 		} else {
+ 			logEvent("WIDTH_SYNC_SKIP trigger=window_check reason=stable_context key=%s", syncKey)
+ 		}
++		if render {
++			l.server.BroadcastRender()
++		}
+ 	})
+ }
+
 diff --git a/cmd/tabby/internal/daemon/original_title.go b/cmd/tabby/internal/daemon/original_title.go
 new file mode 100644
 index 0000000..762a652
@@ -994,12 +1908,261 @@ index 0000000..1bf2176
 +		}
 +	}
 +}
+diff --git a/cmd/tabby/internal/daemon/project_tags.go b/cmd/tabby/internal/daemon/project_tags.go
+new file mode 100644
+index 0000000..7bf1e7a
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/project_tags.go
+@@ -0,0 +1,157 @@
++package daemon
++
++import (
++	"encoding/json"
++	"errors"
++	"maps"
++	"os"
++	"path/filepath"
++	"strconv"
++	"strings"
++	"syscall"
++
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"github.com/brendandebeasi/tabby/pkg/paths"
++)
++
++var projectTagPalette = [...]struct{ id, label, color string }{
++	{"red", "Красный", "#ff453a"},
++	{"orange", "Оранжевый", "#ff9f0a"},
++	{"yellow", "Жёлтый", "#ffd60a"},
++	{"green", "Зелёный", "#32d74b"},
++	{"blue", "Синий", "#0a84ff"},
++	{"purple", "Фиолетовый", "#bf5af2"},
++	{"gray", "Серый", "#98989d"},
++}
++
++func projectTagColor(id string) string {
++	for _, tag := range projectTagPalette {
++		if tag.id == id {
++			return tag.color
++		}
++	}
++	return ""
++}
++
++func (c *Coordinator) projectTagKey(groupName string) string {
++	group := config.FindGroup(c.config, groupName)
++	if group == nil || strings.TrimSpace(group.WorkingDir) == "" {
++		return ""
++	}
++	return normalizeCWD(group.WorkingDir)
++}
++
++func readProjectTags() (map[string]string, error) {
++	data, err := os.ReadFile(paths.StatePath("project-tags.json"))
++	if errors.Is(err, os.ErrNotExist) {
++		return nil, nil
++	}
++	var tags map[string]string
++	if err == nil {
++		err = json.Unmarshal(data, &tags)
++	}
++	return tags, err
++}
++
++func (c *Coordinator) loadProjectTags() bool {
++	c.stateMu.Lock()
++	defer c.stateMu.Unlock()
++	tags, err := readProjectTags()
++	if err != nil {
++		logEvent("PROJECT_TAG_LOAD_ERROR %v", err)
++		return false
++	}
++	changed := !maps.Equal(c.projectTags, tags)
++	c.projectTags = tags
++	return changed
++}
++
++func (c *Coordinator) projectTagKeys() string {
++	c.stateMu.RLock()
++	defer c.stateMu.RUnlock()
++	keys := make(map[string]string)
++	for _, group := range c.config.Groups {
++		if _, exists := keys[group.Name]; !exists {
++			keys[group.Name] = normalizeCWD(group.WorkingDir)
++		}
++	}
++	data, _ := json.Marshal(keys)
++	return string(data)
++}
++
++func (c *Coordinator) setProjectTag(groupName, id string) error {
++	key := c.projectTagKey(groupName)
++	if key == "" || (id != "" && projectTagColor(id) == "") {
++		return nil
++	}
++	dir, err := paths.EnsureStateDir()
++	if err != nil {
++		return err
++	}
++	lock, err := os.OpenFile(filepath.Join(dir, "project-tags.lock"), os.O_CREATE|os.O_RDWR, 0600)
++	if err != nil {
++		return err
++	}
++	defer lock.Close()
++	// SLON takes the same lock before reading and replacing the shared file.
++	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
++		return err
++	}
++	tags, err := readProjectTags()
++	if err != nil {
++		return err
++	}
++	if tags[key] == id {
++		return nil
++	}
++	if id == "" {
++		delete(tags, key)
++	} else {
++		if tags == nil {
++			tags = make(map[string]string)
++		}
++		tags[key] = id
++	}
++	file, err := os.CreateTemp(dir, ".project-tags-*")
++	if err != nil {
++		return err
++	}
++	defer os.Remove(file.Name())
++	err = json.NewEncoder(file).Encode(tags)
++	closeErr := file.Close()
++	if err != nil || closeErr != nil {
++		return errors.Join(err, closeErr)
++	}
++	if err := os.Rename(file.Name(), filepath.Join(dir, "project-tags.json")); err != nil {
++		return err
++	}
++	c.stateMu.Lock()
++	c.projectTags = tags
++	c.stateMu.Unlock()
++	return nil
++}
++
++func (c *Coordinator) showProjectTagMenu(clientID, target string, pos menuPosition) {
++	key := c.projectTagKey(target)
++	if key == "" {
++		return
++	}
++	tags, _ := readProjectTags()
++	current := tags[key]
++	args := append([]string{"display-menu", "-T", target}, pos.args()...)
++	for i, tag := range projectTagPalette {
++		label := paintFg("●", tag.color) + " " + tag.label
++		if current == tag.id {
++			label += " ✓"
++		}
++		item := agentMenuAction{Scope: "group", Target: target, Action: "tag:" + tag.id}
++		args = append(args, item.item(label, strconv.Itoa(i+1))...)
++	}
++	label := "Без метки"
++	if current == "" {
++		label += " ✓"
++	}
++	clear := agentMenuAction{Scope: "group", Target: target, Action: "tag:"}
++	args = append(args, clear.item(label, "0")...)
++	c.executeOrSendMenu(clientID, args, pos)
++}
+diff --git a/cmd/tabby/internal/daemon/project_tags_test.go b/cmd/tabby/internal/daemon/project_tags_test.go
+new file mode 100644
+index 0000000..263ad73
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/project_tags_test.go
+@@ -0,0 +1,80 @@
++package daemon
++
++import (
++	"os"
++	"strings"
++	"testing"
++
++	"github.com/brendandebeasi/tabby/pkg/config"
++	"github.com/brendandebeasi/tabby/pkg/daemon"
++	"github.com/brendandebeasi/tabby/pkg/grouping"
++	"github.com/brendandebeasi/tabby/pkg/paths"
++	"github.com/brendandebeasi/tabby/pkg/tmux"
++	"github.com/stretchr/testify/assert"
++)
++
++func TestProjectTagMenuPersistsByDirectory(t *testing.T) {
++	useTempStateDir(t)
++	c := newRenderCoordinator(t)
++	c.config.Groups = []config.Group{
++		{Name: "Parent", WorkingDir: "/projects/parent"},
++		{Name: "Child", WorkingDir: "/projects/parent/child"},
++	}
++	c.windows = []tmux.Window{testWindow("sh", true, "bash")}
++	c.windows[0].Group = "Child"
++	c.grouped = grouping.GroupWindowsWithOptions(c.windows, c.config.Groups, false)
++	c.pendingMenus = make(map[string][]menuItemDef)
++	var menu *daemon.MenuPayload
++	c.OnSendMenu = func(_ string, payload *daemon.MenuPayload) { menu = payload }
++	const client = "test-client"
++	pos := menuPosition{PaneID: "%1", X: 2, Y: 5}
++	c.showAgentMenu(client, "window", c.windows[0].ID, pos)
++	assert.Len(t, menu.Items, 3)
++	c.showAgentMenu(client, "group", "Child", pos)
++	assert.Equal(t, "Цвет метки →", menu.Items[3].Label)
++	c.HandleMenuSelect(client, 3)
++	assert.Len(t, menu.Items, 8)
++	assert.Equal(t, pos.Y, menu.Y)
++	assert.Contains(t, stripAnsi(menu.Items[4].Label), "● Синий")
++	c.HandleMenuSelect(client, 4)
++	assert.Equal(t, "blue", c.projectTags["/projects/parent/child"])
++	assert.Empty(t, c.projectTags["/projects/parent"])
++
++	view := stripAnsi(c.RenderForClient(client, 34, 24).Content)
++	assert.Contains(t, view, "● Child")
++	c.collapsedGroups = map[string]bool{"Child": true}
++	view = stripAnsi(c.RenderForClient(client, 34, 24).Content)
++	assert.Contains(t, view, "● Child (1)")
++
++	reloaded := newRenderCoordinator(t)
++	reloaded.config.Groups = []config.Group{{Name: "Renamed", WorkingDir: "/projects/parent/child"}}
++	reloaded.loadProjectTags()
++	assert.Equal(t, "blue", reloaded.projectTags[reloaded.projectTagKey("Renamed")])
++	assert.NoError(t, reloaded.setProjectTag("Renamed", "unknown"))
++	assert.Equal(t, "blue", reloaded.projectTags[reloaded.projectTagKey("Renamed")])
++
++	c.showProjectTagMenu(client, "Child", pos)
++	assert.True(t, strings.HasSuffix(menu.Items[4].Label, " ✓"))
++	c.HandleMenuSelect(client, 7)
++	reloaded.loadProjectTags()
++	assert.Empty(t, reloaded.projectTags)
++	assert.NotContains(t, stripAnsi(c.RenderForClient(client, 34, 24).Content), "● Child")
++}
++
++func TestProjectTagReloadAndPreserveExternalChanges(t *testing.T) {
++	useTempStateDir(t)
++	c := newRenderCoordinator(t)
++	c.config.Groups = []config.Group{
++		{Name: "Parent", WorkingDir: "/projects/parent"},
++		{Name: "Child", WorkingDir: "/projects/parent/child"},
++	}
++	assert.JSONEq(t, `{"Parent":"/projects/parent","Child":"/projects/parent/child"}`, c.projectTagKeys())
++	filename := paths.StatePath("project-tags.json")
++	assert.NoError(t, os.WriteFile(filename, []byte(`{"/projects/parent":"red"}`), 0600))
++	assert.True(t, c.loadProjectTags())
++	assert.False(t, c.loadProjectTags())
++	assert.NoError(t, os.WriteFile(filename, []byte(`{"/projects/parent":"yellow"}`), 0600))
++	assert.NoError(t, c.setProjectTag("Child", "blue"))
++	assert.Equal(t, "yellow", c.projectTags["/projects/parent"])
++	assert.Equal(t, "blue", c.projectTags["/projects/parent/child"])
++}
 diff --git a/cmd/tabby/internal/sidebar/sidebar.go b/cmd/tabby/internal/sidebar/sidebar.go
-index 0c9f8d7..4c26c24 100644
+index 0c9f8d7..42b0888 100644
 --- a/cmd/tabby/internal/sidebar/sidebar.go
 +++ b/cmd/tabby/internal/sidebar/sidebar.go
 @@ -32,6 +32,7 @@ import (
- 
+
  	"github.com/brendandebeasi/tabby/pkg/daemon"
  	"github.com/brendandebeasi/tabby/pkg/renderer"
 +	"github.com/brendandebeasi/tabby/pkg/sidebarhover"
@@ -1008,7 +2171,7 @@ index 0c9f8d7..4c26c24 100644
  )
 @@ -120,13 +121,17 @@ const (
  )
- 
+
  // rendererModel is a minimal Bubbletea model for the renderer
 +type hoverExpiryMsg uint64
 +
@@ -1027,29 +2190,73 @@ index 0c9f8d7..4c26c24 100644
 +	width           int
 +	height          int
 +	connected       bool
- 
+
  	// Debounce generation counter for WindowSizeMsg. Incremented on every
  	// size event; resizeFlushMsg only fires a sendResize when its captured
-@@ -159,6 +164,8 @@ type rendererModel struct {
+@@ -151,14 +156,18 @@ type rendererModel struct {
+ 	dividerFg      string
+ 	indicatorBg    string
+
+-	// Viewport scroll state
+-	scrollY int
++	// Viewport scroll state. userScrolled stays set after a wheel or key
++	// scroll so a later redraw does not jump back to the active tab.
++	scrollY      int
++	userScrolled bool
+
+ 	// Long-press detection for iOS/mobile right-click
+ 	mouseDownTime   time.Time
  	mouseDownPos    struct{ X, Y int }
  	mouseDownValid  bool
  	longPressActive bool
 +	dragAction      string
 +	dragTarget      string
  	skipNextRelease bool // Set when menu closes to prevent false drag detection
- 
+
  	// clientProfile is the daemon's classification of the focused tmux client,
-@@ -422,6 +429,7 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -422,6 +431,7 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		})
- 
+
  	case tea.BlurMsg:
 +		m.hover.Valid = false
  		m.mouseDownValid = false
  		m.longPressActive = false
  		m.mouseDownTime = time.Time{}
-@@ -529,6 +537,10 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -494,13 +504,16 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		m.indicatorBg = msg.payload.IndicatorBg
+ 		m.clientProfile = msg.payload.ActiveClient.Profile
+
+-		// SIMPLIFIED: Clamp scroll based on simple height calculation
+-		maxScroll := m.totalLines - m.height
+-		if maxScroll < 0 {
+-			maxScroll = 0
++		// Keep the active tab on screen until the user scrolls themselves.
++		// The daemon sends the whole list; this pane shows a window of it.
++		if !m.userScrolled {
++			m.revealActive()
++		}
++		if m.scrollY > m.maxScroll() {
++			m.scrollY = m.maxScroll()
+ 		}
+-		if m.scrollY > maxScroll {
+-			m.scrollY = maxScroll
++		if m.scrollY < 0 {
++			m.scrollY = 0
+ 		}
+
+ 		// Debug logging
+@@ -510,7 +523,7 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 			debugLog.Printf("  SequenceNum: %d", m.sequenceNum)
+ 			debugLog.Printf("  Content: %d lines, %d bytes", contentLines, len(m.content))
+ 			debugLog.Printf("  Regions: %d total", len(m.regions))
+-			debugLog.Printf("  TotalLines: %d, maxScroll: %d", m.totalLines, maxScroll)
++			debugLog.Printf("  TotalLines: %d, maxScroll: %d", m.totalLines, m.maxScroll())
+ 			// Log first few regions for debugging
+ 			for i, r := range m.regions {
+ 				if i < 10 {
+@@ -529,6 +542,10 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		return m, tickCmd()
- 
+
  	case tea.KeyMsg:
 +		if msg.String() == "f13" {
 +			m.hover.Valid = false
@@ -1058,10 +2265,32 @@ index 0c9f8d7..4c26c24 100644
  		if m.colorPickerShowing {
  			return (&m).handleColorPickerKey(msg)
  		}
-@@ -578,7 +590,19 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -544,19 +561,9 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 			m.sendUnsubscribe()
+ 			return m, tea.Quit
+ 		case "up", "k":
+-			if m.scrollY > 0 {
+-				m.scrollY--
+-				m.sendViewportUpdate()
+-			}
++			m.scrollBy(-sidebarScrollStep)
+ 		case "down", "j":
+-			maxScroll := m.totalLines - (m.height - m.pinnedHeight)
+-			if maxScroll < 0 {
+-				maxScroll = 0
+-			}
+-			if m.scrollY < maxScroll {
+-				m.scrollY++
+-				m.sendViewportUpdate()
+-			}
++			m.scrollBy(sidebarScrollStep)
+ 		case "enter":
+ 			// Send enter key to daemon
+ 			m.sendInput(&daemon.InputPayload{
+@@ -578,7 +585,19 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		}
  		return m, nil
- 
+
 +	case hoverExpiryMsg:
 +		if uint64(msg) == m.hoverGeneration {
 +			m.hover.Valid = false
@@ -1076,23 +2305,57 @@ index 0c9f8d7..4c26c24 100644
 +			return m, tea.Tick(1200*time.Millisecond, func(time.Time) tea.Msg { return hoverExpiryMsg(generation) })
 +		}
  		return (&m).handleMouse(msg)
- 
+
  	case longPressMsg:
-@@ -709,6 +733,7 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
- 
+@@ -606,6 +625,9 @@ func (m rendererModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 	case tea.WindowSizeMsg:
+ 		m.width = msg.Width
+ 		m.height = msg.Height
++		if m.scrollY > m.maxScroll() {
++			m.scrollY = m.maxScroll()
++		}
+ 		if !m.connected {
+ 			return m, nil
+ 		}
+@@ -675,21 +697,11 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+
+ 	// Check for scroll wheel
+ 	if msg.Button == tea.MouseButtonWheelUp {
+-		if m.scrollY > 0 {
+-			m.scrollY--
+-			m.sendViewportUpdate()
+-		}
++		m.scrollBy(-sidebarScrollStep)
+ 		return *m, nil
+ 	}
+ 	if msg.Button == tea.MouseButtonWheelDown {
+-		maxScroll := m.totalLines - (m.height - m.pinnedHeight)
+-		if maxScroll < 0 {
+-			maxScroll = 0
+-		}
+-		if m.scrollY < maxScroll {
+-			m.scrollY++
+-			m.sendViewportUpdate()
+-		}
++		m.scrollBy(sidebarScrollStep)
+ 		return *m, nil
+ 	}
+
+@@ -709,6 +721,7 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+
  		if msg.Button == tea.MouseButtonLeft {
  			m.mouseDownValid = true
 +			m.dragAction, m.dragTarget = m.reorderTargetAt(msg.X, msg.Y)
  			m.mouseDownTime = time.Now()
  			m.mouseDownPos = struct{ X, Y int }{msg.X, msg.Y}
  			m.longPressActive = m.clientProfile == "phone"
-@@ -776,12 +801,13 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
- 
+@@ -776,12 +789,13 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+
  		dx := abs(msg.X - m.mouseDownPos.X)
  		dy := abs(msg.Y - m.mouseDownPos.Y)
 -		isDrag := elapsed > 0 && (dx > 5 || dy > 2)
 +		isDrag := elapsed > 0 && (dx > 5 || dy > 0)
- 
+
  		if isDrag {
 -			if *debugMode {
 -				debugLog.Printf("  Drag detected: from (%d,%d) to (%d,%d), dx=%d dy=%d",
@@ -1104,10 +2367,10 @@ index 0c9f8d7..4c26c24 100644
  			}
  			return *m, nil
  		}
-@@ -792,8 +818,31 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
+@@ -792,8 +806,31 @@ func (m *rendererModel) handleMouse(msg tea.MouseMsg) (rendererModel, tea.Cmd) {
  	return *m, nil
  }
- 
+
 +// Resolve only draggable label regions; stable IDs survive refreshes during drag.
 +func (m *rendererModel) reorderTargetAt(x, y int) (string, string) {
 +	for _, region := range m.regions {
@@ -1136,10 +2399,10 @@ index 0c9f8d7..4c26c24 100644
  	// Double-click on rightmost columns toggles sidebar collapse/expand
  	if button == tea.MouseButtonLeft && !isSimulated {
  		now := time.Now()
-@@ -876,6 +925,10 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+@@ -876,6 +913,10 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
  		}
  	}
- 
+
 +	if strings.HasSuffix(resolvedAction, "_menu") || resolvedAction == "sidebar_settings" || resolvedAction == "sidebar_header_area" {
 +		return *m, nil
 +	}
@@ -1147,10 +2410,10 @@ index 0c9f8d7..4c26c24 100644
  	// Get our actual pane ID (not client/window ID) for resize and context menus
  	paneID := os.Getenv("TMUX_PANE")
  	if paneID == "" {
-@@ -883,25 +936,6 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
+@@ -883,25 +924,6 @@ func (m *rendererModel) processMouseClick(x, y int, button tea.MouseButton, isSi
  		paneID = strings.TrimSpace(string(out))
  	}
- 
+
 -	// Mobile menu zone: rightmost 3 columns auto-trigger right-click for context menu
 -	// This provides a reliable way to open menus on mobile without long-press/double-tap
 -	menuZoneStart := m.width - 3
@@ -1173,7 +2436,55 @@ index 0c9f8d7..4c26c24 100644
  	buttonStr := ""
  	switch button {
  	case tea.MouseButtonLeft:
-@@ -2130,9 +2164,9 @@ func (m rendererModel) View() string {
+@@ -1018,7 +1040,7 @@ func (m *rendererModel) handleMenuMouse(msg tea.MouseMsg) (rendererModel, tea.Cm
+ 	case tea.MouseActionRelease:
+ 		if m.menuDragActive {
+ 			m.menuDragActive = false
+-			if inMenu && itemIdx >= 0 {
++			if msg.Button == tea.MouseButtonRight && inMenu && itemIdx >= 0 {
+ 				item := m.menuItems[itemIdx]
+ 				if !item.Separator && !item.Header {
+ 					m.menuSelect(itemIdx)
+@@ -1047,7 +1069,7 @@ func (m *rendererModel) handleMenuMouse(msg tea.MouseMsg) (rendererModel, tea.Cm
+ 			m.menuRestoreFocus()
+ 			return *m, nil
+ 		}
+-		if msg.Button == tea.MouseButtonLeft && !m.menuDragActive {
++		if msg.Button == tea.MouseButtonLeft {
+ 			// Direct left-click on menu item (not drag mode)
+ 			if itemIdx >= 0 {
+ 				item := m.menuItems[itemIdx]
+@@ -1237,7 +1259,7 @@ func (m rendererModel) renderMenuLines() []string {
+ 			}
+ 		}
+
+-		// Build inner text content (plain, no ANSI)
++		// Keep embedded foreground colors when clipping a menu label.
+ 		var inner string
+ 		if key != "" {
+ 			keyW := displayWidth(key)
+@@ -1245,16 +1267,16 @@ func (m rendererModel) renderMenuLines() []string {
+ 			if labelMax < 0 {
+ 				labelMax = 0
+ 			}
+-			label = truncateToWidth(label, labelMax)
+-			labelW := displayWidth(label)
++			label = clampToWidth(label, labelMax)
++			labelW := displayWidth(stripAnsi(label))
+ 			gap := labelMax - labelW
+ 			if gap < 0 {
+ 				gap = 0
+ 			}
+ 			inner = label + strings.Repeat(" ", gap) + " " + key
+ 		} else {
+-			label = truncateToWidth(label, innerW)
+-			labelW := displayWidth(label)
++			label = clampToWidth(label, innerW)
++			labelW := displayWidth(stripAnsi(label))
+ 			inner = label + strings.Repeat(" ", innerW-labelW)
+ 		}
+
+@@ -2130,9 +2152,9 @@ func (m rendererModel) View() string {
  			line += strings.Repeat(" ", m.width-lineWidth)
  		}
  		if m.sidebarBg != "" {
@@ -1184,18 +2495,142 @@ index 0c9f8d7..4c26c24 100644
 +			visible = append(visible, m.hover.Paint(line, i, m.scrollY, m.width, m.regions))
  		}
  	}
- 
-@@ -2359,7 +2393,7 @@ func Run(args []string) int {
+
+@@ -2268,6 +2290,75 @@ func (m *rendererModel) sendViewportUpdate() {
+ 	_ = renderer.ViewportUpdate(m.conn, m.sendMu, m.target, m.scrollY)
+ }
+
++// sidebarScrollStep is how many rows one wheel notch or j/k press moves.
++const sidebarScrollStep = 3
++
++// maxScroll is the largest scrollY that still shows content. totalLines counts
++// newlines; the payload ends with a newline, so that count is the number of
++// visual rows and the trailing empty Split element is not a row.
++func (m *rendererModel) maxScroll() int {
++	n := m.totalLines - m.height
++	if n < 0 {
++		return 0
++	}
++	return n
++}
++
++// scrollBy moves the viewport and remembers that the user did it, so a later
++// redraw does not jump back to the active tab.
++func (m *rendererModel) scrollBy(delta int) {
++	m.userScrolled = true
++	m.scrollY += delta
++	if m.scrollY < 0 {
++		m.scrollY = 0
++	}
++	if m.scrollY > m.maxScroll() {
++		m.scrollY = m.maxScroll()
++	}
++	m.sendViewportUpdate()
++}
++
++// revealActive scrolls just enough to put this window's tab on screen.
++// It does not set userScrolled: title updates may keep following the tab
++// until the user scrolls themselves.
++func (m *rendererModel) revealActive() {
++	if m.userScrolled {
++		return
++	}
++	start, end := -1, -1
++	for _, r := range m.regions {
++		if r.Action != "select_window" || r.Target != m.clientID {
++			continue
++		}
++		if start < 0 || r.StartLine < start {
++			start = r.StartLine
++		}
++		if r.EndLine > end {
++			end = r.EndLine
++		}
++	}
++	if start < 0 {
++		return
++	}
++	view := m.height
++	if view < 1 {
++		view = 1
++	}
++	if end-start+1 >= view {
++		m.scrollY = start
++	} else if start < m.scrollY {
++		m.scrollY = start
++	} else if end >= m.scrollY+view {
++		m.scrollY = end - view + 1
++	}
++	if m.scrollY < 0 {
++		m.scrollY = 0
++	}
++	if m.scrollY > m.maxScroll() {
++		m.scrollY = m.maxScroll()
++	}
++}
++
+ func (m *rendererModel) sendInput(input *daemon.InputPayload) {
+ 	if inputLog != nil && isInputLogEnabled() {
+ 		inputLog.Printf("SEND button=%s x=%d y=%d action=%s target=%s connected=%v",
+@@ -2359,7 +2450,7 @@ func Run(args []string) int {
  		sendMu:        &sync.Mutex{},
  	}
- 
+
 -	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion(), tea.WithReportFocus())
 +	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion(), tea.WithReportFocus())
  	globalProgram = p
- 
+
  	// Handle signals for graceful shutdown
+diff --git a/cmd/tabby/internal/sidebar/sidebar_test.go b/cmd/tabby/internal/sidebar/sidebar_test.go
+index a7a7831..4bac153 100644
+--- a/cmd/tabby/internal/sidebar/sidebar_test.go
++++ b/cmd/tabby/internal/sidebar/sidebar_test.go
+@@ -30,6 +30,43 @@ func newPickerTestModel() *rendererModel {
+ 	return m
+ }
+
++func TestScrollByClampsAndSticks(t *testing.T) {
++	m := &rendererModel{height: 10, totalLines: 25}
++	m.scrollBy(100)
++	if m.scrollY != 15 || !m.userScrolled {
++		t.Fatalf("scrollY=%d userScrolled=%v, want 15 true", m.scrollY, m.userScrolled)
++	}
++	m.scrollBy(-100)
++	if m.scrollY != 0 || !m.userScrolled {
++		t.Fatalf("scrollY=%d userScrolled=%v, want 0 true", m.scrollY, m.userScrolled)
++	}
++}
++
++func TestRevealActiveBringsTabIntoView(t *testing.T) {
++	m := &rendererModel{
++		height:     10,
++		totalLines: 40,
++		clientID:   "@b",
++		regions: []daemon.ClickableRegion{{
++			StartLine: 20,
++			EndLine:   22,
++			Action:    "select_window",
++			Target:    "@b",
++		}},
++	}
++	m.revealActive()
++	if m.scrollY != 13 || m.userScrolled {
++		t.Fatalf("scrollY=%d userScrolled=%v, want 13 false", m.scrollY, m.userScrolled)
++	}
++
++	m.userScrolled = true
++	m.scrollY = 3
++	m.revealActive()
++	if m.scrollY != 3 {
++		t.Fatalf("reveal moved a user scroll to %d", m.scrollY)
++	}
++}
++
+ func TestTruncateToWidth(t *testing.T) {
+ 	if got := truncateToWidth("hello", 3); got != "hel" {
+ 		t.Fatalf("truncateToWidth() = %q, want %q", got, "hel")
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
-index 34c0652..0df7993 100644
+index 34c0652..66cec50 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup.go
 @@ -11,6 +11,7 @@ import (
@@ -1207,7 +2642,7 @@ index 34c0652..0df7993 100644
  	"sync"
  	"syscall"
 @@ -22,6 +23,7 @@ import (
- 
+
  	"github.com/brendandebeasi/tabby/pkg/daemon"
  	"github.com/brendandebeasi/tabby/pkg/renderer"
 +	"github.com/brendandebeasi/tabby/pkg/sidebarhover"
@@ -1234,7 +2669,7 @@ index 34c0652..0df7993 100644
 +	width         int
 +	height        int
 +	connected     bool
- 
+
  	content        string
  	pinnedContent  string
 @@ -67,6 +73,7 @@ type connectedMsg struct {
@@ -1242,12 +2677,12 @@ index 34c0652..0df7993 100644
  type renderMsg struct{ payload *daemon.RenderPayload }
  type tickMsg time.Time
 +type menuMsg struct{ payload *daemon.MenuPayload }
- 
+
  func (m popupModel) Init() tea.Cmd {
  	return connectCmd()
 @@ -85,7 +92,28 @@ func connectCmd() tea.Cmd {
  }
- 
+
  func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 +	if key := shortcutKey(msg); key != "" && os.Getenv("AGENT_POPUP_KEY_FILE") != "" {
 +		if err := os.WriteFile(os.Getenv("AGENT_POPUP_KEY_FILE"), []byte(key), 0600); err == nil {
@@ -1274,9 +2709,16 @@ index 34c0652..0df7993 100644
  	case connectedMsg:
  		m.conn = msg.conn
  		m.target = msg.target
-@@ -118,8 +146,32 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -112,14 +140,38 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 		m.pinnedHeight = msg.payload.PinnedHeight
+ 		m.regions = msg.payload.Regions
+ 		m.pinnedRegions = msg.payload.PinnedRegions
+-		m.viewportOffset = msg.payload.ViewportOffset
++		m.clampViewport()
+ 		m.sequenceNum = msg.payload.SequenceNum
+ 		m.sidebarBg = msg.payload.SidebarBg
  		return m, nil
- 
+
  	case tea.KeyMsg:
 +		if m.menu != nil {
 +			switch msg.String() {
@@ -1308,9 +2750,9 @@ index 34c0652..0df7993 100644
  			if m.connected {
  				m.sendUnsubscribe()
  			}
-@@ -136,6 +188,27 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+@@ -136,17 +188,43 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  		return m, nil
- 
+
  	case tea.MouseMsg:
 +		if m.menu != nil {
 +			index := msg.Y - m.menuRow - 1
@@ -1334,9 +2776,30 @@ index 34c0652..0df7993 100644
 +		}
 +		m.hover = sidebarhover.State{X: msg.X, Y: msg.Y, Valid: true}
  		if m.connected && msg.Action == tea.MouseActionPress {
++			switch msg.Button {
++			case tea.MouseButtonWheelUp:
++				m.viewportOffset--
++				m.clampViewport()
++				return m, nil
++			case tea.MouseButtonWheelDown:
++				m.viewportOffset++
++				m.clampViewport()
++				return m, nil
++			}
  			// Tap anywhere on the big bottom close button dismisses the popup.
  			if msg.Y >= m.height-closeButtonHeight {
-@@ -171,7 +244,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 				m.sendUnsubscribe()
+ 				return m, tea.Quit
+ 			}
+-			// Ignore scroll wheel here; it carries a row coordinate that would
+-			// otherwise resolve to whatever tab it lands on and mis-select it.
+-			if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+-				return m, nil
+-			}
+ 			// The daemon has no raw-"mouse" handler, so (unlike the inline
+ 			// sidebar) a bare {Type:"mouse"} tap is silently dropped and no tab
+ 			// is selectable. Resolve the tap against the region table the daemon
+@@ -171,7 +249,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
  			// dismiss the full-screen sidebar and reveal that window, mirroring
  			// the tap-to-close UX. Other actions (toggle panes, open menu)
  			// mutate the list in place, so keep the popup open for those.
@@ -1345,7 +2808,36 @@ index 34c0652..0df7993 100644
  				m.sendUnsubscribe()
  				return m, tea.Quit
  			}
-@@ -243,8 +316,8 @@ func (m popupModel) View() string {
+@@ -181,6 +259,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ 	case tea.WindowSizeMsg:
+ 		m.width = msg.Width
+ 		m.height = msg.Height
++		m.clampViewport()
+ 		if m.connected {
+ 			m.sendResize()
+ 		}
+@@ -194,19 +273,7 @@ func (m popupModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+ // It uses the SAME clamped viewport start that View() uses to slice the content
+ // so the row a region occupies on screen matches the row we test against.
+ func (m popupModel) resolveClick(x, y int) (action, target string) {
+-	visibleLines := m.height - m.pinnedHeight - closeButtonHeight
+-	if visibleLines < 1 {
+-		visibleLines = 1
+-	}
+-	lines := strings.Split(m.content, "\n")
+-	start := m.viewportOffset
+-	if start > len(lines)-visibleLines {
+-		start = len(lines) - visibleLines
+-	}
+-	if start < 0 {
+-		start = 0
+-	}
+-	contentY := y + start
++	contentY := y + m.viewportOffset
+ 	for _, r := range m.regions {
+ 		if contentY < r.StartLine || contentY > r.EndLine {
+ 			continue
+@@ -243,8 +310,8 @@ func (m popupModel) View() string {
  	if !m.connected || m.content == "" {
  		// Even before the first render, paint the whole surface in the sidebar bg
  		// so no dark tmux-default flashes through.
@@ -1356,7 +2848,7 @@ index 34c0652..0df7993 100644
  			rows := make([]string, m.height)
  			for i := range rows {
  				rows[i] = blank
-@@ -262,15 +335,15 @@ func (m popupModel) View() string {
+@@ -262,32 +329,22 @@ func (m popupModel) View() string {
  	// is the torn/duplicated bottom-of-popup corruption on the phone.
  	bgPad := func(s string) string {
  		lw := textwidth.Display(textwidth.StripANSI(s))
@@ -1374,12 +2866,31 @@ index 34c0652..0df7993 100644
  	}
 -	blankRow := bgStyle.Render(strings.Repeat(" ", max0(m.width)))
 +	blankRow := bgStyle.Render(strings.Repeat(" ", max0(max0(m.width-1))))
- 
+
  	// Reserve the last closeButtonHeight rows for a big tap-to-close button
  	// (mobile-friendly: Esc is awkward on a phone). Content keeps the rows above
-@@ -295,8 +368,8 @@ func (m popupModel) View() string {
+ 	// it, so list click coordinates are unchanged.
+-	visibleLines := m.height - m.pinnedHeight - closeButtonHeight
+-	if visibleLines < 1 {
+-		visibleLines = 1
+-	}
+-
++	visibleLines := m.visibleLines()
+ 	lines := strings.Split(m.content, "\n")
+-	start := m.viewportOffset
+-	if start > len(lines)-visibleLines {
+-		start = len(lines) - visibleLines
+-	}
+-	if start < 0 {
+-		start = 0
+-	}
++	start := min(m.viewportOffset, len(lines)-1)
+ 	end := start + visibleLines
+ 	if end > len(lines) {
+ 		end = len(lines)
+@@ -295,8 +352,8 @@ func (m popupModel) View() string {
  	visible := lines[start:end]
- 
+
  	out := make([]string, 0, m.height)
 -	for _, l := range visible {
 -		out = append(out, bgPad(l))
@@ -1388,7 +2899,7 @@ index 34c0652..0df7993 100644
  	}
  	// Fill any remaining content rows so the surface is fully painted.
  	for len(out) < visibleLines {
-@@ -310,6 +383,34 @@ func (m popupModel) View() string {
+@@ -310,6 +367,34 @@ func (m popupModel) View() string {
  		}
  	}
  	result += "\n" + m.closeButtonRows()
@@ -1422,14 +2933,14 @@ index 34c0652..0df7993 100644
 +	}
  	return result
  }
- 
-@@ -337,11 +438,11 @@ func (m popupModel) closeButtonRows() string {
+
+@@ -337,11 +422,11 @@ func (m popupModel) closeButtonRows() string {
  	st := lipgloss.NewStyle().Bold(true).
  		Foreground(lipgloss.Color(whiteFg)).
  		Background(lipgloss.Color(grayBg))
 -	blank := st.Render(strings.Repeat(" ", max0(m.width)))
 +	blank := st.Render(strings.Repeat(" ", max0(max0(m.width-1))))
- 
+
  	label := "☰  Close" // hamburger, echoing the button that opened it
  	lw := textwidth.Cells(label)
 -	pad := m.width - lw
@@ -1437,7 +2948,7 @@ index 34c0652..0df7993 100644
  	if pad < 0 {
  		pad = 0
  	}
-@@ -375,6 +476,11 @@ func (m *popupModel) receiveLoop() {
+@@ -375,6 +460,11 @@ func (m *popupModel) receiveLoop() {
  			if renderer.DecodePayload(msg, &p) && globalProgram != nil {
  				globalProgram.Send(renderMsg{payload: &p})
  			}
@@ -1449,16 +2960,33 @@ index 34c0652..0df7993 100644
  		case daemon.MsgPong:
  			// keep-alive
  		}
-@@ -487,7 +593,7 @@ func Run(args []string) int {
+@@ -413,6 +503,16 @@ func (m popupModel) renderHeight() int {
+ 	return h
+ }
+
++func (m popupModel) visibleLines() int {
++	return max(1, m.renderHeight()-m.pinnedHeight)
++}
++
++func (m *popupModel) clampViewport() {
++	// Render payloads end in a newline. It terminates the last row.
++	rows := strings.Count(strings.TrimSuffix(m.content, "\n"), "\n") + 1
++	m.viewportOffset = min(max(0, m.viewportOffset), max(0, rows-m.visibleLines()))
++}
++
+ func (m *popupModel) sendSubscribe() {
+ 	m.sendMessage(daemon.Message{
+ 		Type:   daemon.MsgSubscribe,
+@@ -487,7 +587,7 @@ func Run(args []string) int {
  		sendMu: &sync.Mutex{},
  	}
- 
+
 -	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 +	p := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseAllMotion())
  	globalProgram = p
- 
+
  	sigCh := make(chan os.Signal, 1)
-@@ -511,3 +617,36 @@ func Run(args []string) int {
+@@ -511,3 +611,36 @@ func Run(args []string) int {
  	resetTerminal()
  	return 0
  }
@@ -1496,18 +3024,18 @@ index 34c0652..0df7993 100644
 +	m.menu = nil
 +}
 diff --git a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
-index 15de767..7f2eaaa 100644
+index 15de767..5ef4cf7 100644
 --- a/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
 +++ b/cmd/tabby/internal/sidebarpopup/sidebarpopup_test.go
 @@ -1,6 +1,7 @@
  package sidebarpopup
- 
+
  import (
 +	tea "github.com/charmbracelet/bubbletea"
  	"strings"
  	"sync"
  	"testing"
-@@ -141,3 +142,47 @@ func TestViewClampsPinnedContent(t *testing.T) {
+@@ -141,3 +142,77 @@ func TestViewClampsPinnedContent(t *testing.T) {
  		}
  	}
  }
@@ -1555,12 +3083,42 @@ index 15de767..7f2eaaa 100644
 +		t.Fatal("escape did not close menu")
 +	}
 +}
++
++func TestPopupWheelPreservesViewportAndHitTesting(t *testing.T) {
++	content := "first\nsecond\nlast\n"
++	regions := []daemon.ClickableRegion{
++		{StartLine: 1, EndLine: 1, Action: "select_window", Target: "@2"},
++		{StartLine: 2, EndLine: 2, Action: "select_window", Target: "@3"},
++	}
++	m := popupModel{width: 20, height: 5, connected: true, content: content, regions: regions}
++	wheel := tea.MouseMsg{Button: tea.MouseButtonWheelDown, Action: tea.MouseActionPress}
++	for range 2 {
++		updated, cmd := m.Update(wheel)
++		if cmd != nil {
++			t.Fatal("scrolling must leave the popup open")
++		}
++		m = updated.(popupModel)
++	}
++	updated, _ := m.Update(renderMsg{payload: &daemon.RenderPayload{Content: content, Regions: regions}})
++	m = updated.(popupModel)
++	if m.viewportOffset != 1 || !strings.Contains(m.View(), "last") || strings.Contains(m.View(), "first") {
++		t.Fatal("scroll should reach the last row and survive a redraw")
++	}
++	if action, target := m.resolveClick(4, 1); action != "select_window" || target != "@3" {
++		t.Fatalf("click after scrolling resolves to %s %s", action, target)
++	}
++	wheel.Button = tea.MouseButtonWheelUp
++	updated, _ = m.Update(wheel)
++	if m = updated.(popupModel); m.viewportOffset != 0 {
++		t.Fatal("scroll up should return to the first row")
++	}
++}
 diff --git a/pkg/colors/themes.go b/pkg/colors/themes.go
 index a5653da..b58a186 100644
 --- a/pkg/colors/themes.go
 +++ b/pkg/colors/themes.go
 @@ -565,11 +565,14 @@ var Themes = map[string]Theme{
- 
+
  	// Default dark theme (backward compatible)
  	"dark": {
 -		Name:        "Dark",
@@ -1570,7 +3128,7 @@ index a5653da..b58a186 100644
 +		ButtonDestructiveBg: "#383c40", ButtonDestructiveFg: "#eeeeee",
  		Description: "Default dark theme",
  		Dark:        true,
- 
+
 -		SidebarBg:    "#1a1a2e",
 +		SidebarBg:    "#232629",
  		HeaderFg:     "#ffffff",
@@ -1582,28 +3140,52 @@ index 43ac412..9b2ae21 100644
 +++ b/pkg/config/config.go
 @@ -586,6 +586,7 @@ type Overflow struct {
  }
- 
+
  type Group struct {
 +	Order      int    `yaml:"order,omitempty"` // Manual sibling order, ancestors remain contiguous.
  	Name       string `yaml:"name"`
  	Pattern    string `yaml:"pattern"`
  	Theme      Theme  `yaml:"theme"`
 diff --git a/pkg/grouping/grouper.go b/pkg/grouping/grouper.go
-index 285116b..e120a17 100644
+index 285116b..4553035 100644
 --- a/pkg/grouping/grouper.go
 +++ b/pkg/grouping/grouper.go
 @@ -2,6 +2,7 @@ package grouping
- 
+
  import (
  	"fmt"
 +	"path/filepath"
  	"sort"
  	"strconv"
  	"strings"
-@@ -137,9 +138,41 @@ func GroupWindowsWithOptions(windows []tmux.Window, groups []config.Group, inclu
+@@ -17,6 +18,23 @@ type GroupedWindows struct {
+ 	Windows []tmux.Window
+ }
+
++// SidebarWindowOrder follows the rendered group and tab order. Keep the current
++// tab as the starting point even when its group is collapsed or it is minimized.
++func SidebarWindowOrder(groups []GroupedWindows, collapsed map[string]bool, current string) []string {
++	var order []string
++	for _, group := range groups {
++		for _, window := range group.Windows {
++			if strings.HasPrefix(window.Name, "_tabby_stash_") {
++				continue
++			}
++			if window.ID == current || (!collapsed[group.Name] && !window.Minimized) {
++				order = append(order, window.ID)
++			}
++		}
++	}
++	return order
++}
++
+ // windowIDNum parses the numeric part of a tmux window ID ("@12" -> 12). Window
+ // IDs are assigned monotonically at creation and never change, so they give a
+ // STABLE ordering — unlike window_index, which is session-relative and shifts
+@@ -137,9 +155,41 @@ func GroupWindowsWithOptions(windows []tmux.Window, groups []config.Group, inclu
  		}
  	}
- 
+
 -	// Sort other groups alphabetically by name
 +	// Sort by directory components: parent project, then its descendants.
 +	// Component boundaries keep siblings like turborand-extra outside the subtree.
@@ -1642,7 +3224,7 @@ index 285116b..e120a17 100644
 +		}
 +		return ka < kb
  	})
- 
+
  	// Build final list: Pinned first (if has windows), then Default, then alphabetical
 diff --git a/pkg/grouping/grouper_test.go b/pkg/grouping/grouper_test.go
 index c1fad45..d1cab4e 100644
@@ -1936,7 +3518,7 @@ index 927cc14..042d049 100644
 +++ b/pkg/tmux/windows.go
 @@ -577,28 +577,30 @@ func isPaneBusy(command string) bool {
  }
- 
+
  type Window struct {
 -	ID          string
 -	Index       int
@@ -1984,7 +3566,7 @@ index 927cc14..042d049 100644
 +	RemoteHost     string // Hostname if active pane is in an ssh/mosh session; populated by ListWindowsWithPanes
 +	Panes          []Pane
 +	Layout         string // Window layout string from tmux (e.g., "abc1,80x24,0,0{40x24,0,0,1,39x24,41,0,2}")
- 
+
  	// AppearanceSeeded reports whether Tabby has already made its one-time
  	// "seed color/marker from the remembered per-dir appearance" decision for
 @@ -632,7 +634,7 @@ func ListWindows() ([]Window, error) {
@@ -2006,7 +3588,7 @@ index 927cc14..042d049 100644
  			Index:            index,
  			Name:             stripANSI(parts[2]),
 diff --git a/tabby.tmux b/tabby.tmux
-index e19b394..95c62cc 100755
+index e19b394..96e681a 100755
 --- a/tabby.tmux
 +++ b/tabby.tmux
 @@ -113,7 +113,7 @@ fi
@@ -2015,7 +3597,7 @@ index e19b394..95c62cc 100755
  tmux set-option -g monitor-bell on
 -tmux set-option -g bell-action none  # Do not forward bell to outer terminal (prevents dock icon bounce)
 +tmux set-option -g bell-action any  # Local KDE bridge: alert-bell hooks require an enabled bell action.
- 
+
  # Window sizing: resize all windows/panes together when terminal resizes.
  # NOTE: `window-size manual` segfaults homebrew tmux inside
 @@ -243,7 +243,7 @@ if [[ "$PANE_HEADERS" == "true" ]]; then
@@ -2026,4 +3608,17 @@ index e19b394..95c62cc 100755
 +    tmux set-option -g pane-border-status off
      tmux set-option -g pane-border-lines "$BORDER_LINES"
  fi
- 
+
+@@ -406,8 +406,10 @@ SIDEBAR_WIDTH_DESKTOP=$(grep -A40 "^sidebar:" "$CONFIG_FILE" 2>/dev/null | grep
+ SIDEBAR_MOBILE_MAX_PERCENT=${SIDEBAR_MOBILE_MAX_PERCENT:-20}
+ SIDEBAR_DESKTOP_MAX_PERCENT=${SIDEBAR_DESKTOP_MAX_PERCENT:-50}
+ SIDEBAR_MOBILE_MIN_CONTENT=${SIDEBAR_MOBILE_MIN_CONTENT:-40}
+-SIDEBAR_MOBILE_MAX_WINDOW=${SIDEBAR_MOBILE_MAX_WINDOW:-110}
+-SIDEBAR_TABLET_MAX_WINDOW=${SIDEBAR_TABLET_MAX_WINDOW:-140}
++# Use the shared desktop width for docked sidebars (100+ columns).
++# Narrower terminals can open the sidebar as an overlay with Ctrl+Shift+B.
++SIDEBAR_MOBILE_MAX_WINDOW=${SIDEBAR_MOBILE_MAX_WINDOW:-99}
++SIDEBAR_TABLET_MAX_WINDOW=${SIDEBAR_TABLET_MAX_WINDOW:-$SIDEBAR_MOBILE_MAX_WINDOW}
+
+ # The per-profile widths double as persisted state: when you drag the sidebar the
+ # daemon adopts the new width and writes it back into

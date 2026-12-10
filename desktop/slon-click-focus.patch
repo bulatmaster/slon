@@ -1,0 +1,121 @@
+diff --git a/cmd/tabby/internal/daemon/loop.go b/cmd/tabby/internal/daemon/loop.go
+index 0c198eb..42c4a7e 100644
+--- a/cmd/tabby/internal/daemon/loop.go
++++ b/cmd/tabby/internal/daemon/loop.go
+@@ -625,6 +625,13 @@ func (l *Loop) coordinatorActiveWindowID() string {
+ 	return ""
+ }
+ 
++// This flag changes when control moves between the GUI, SSH and mobile.
++// Do not use the long-lived global option cache for this decision.
++func slonNativeFocusMode() bool {
++	out, err := tmuxOutputCtx("show-option", "-gqv", "@slon_native_sidebar")
++	return err == nil && strings.TrimSpace(string(out)) == "1"
++}
++
+ // updateActiveWindow synchronizes l.activeWindowID with tmux's active-window
+ // observation, applying the new-window-ready / explicit-nav-settle
+ // suppression rules. Was a local closure in the refresh-loop goroutine
+@@ -651,7 +658,9 @@ func (l *Loop) updateActiveWindow() {
+ 			if status.WindowID != "" {
+ 				l.lastReadyWindowID = status.WindowID
+ 			}
+-			l.lastReadyClearedAt = time.Now()
++			// Anchor stabilization to the actual timeout, not the next refresh.
++			// A quiet session might not refresh until the user clicks a tab.
++			l.lastReadyClearedAt = status.Created.Add(loopNewWindowReadyTimeout)
+ 		} else {
+ 			hasWindow := false
+ 			for _, w := range l.coord.GetWindows() {
+@@ -695,13 +704,17 @@ func (l *Loop) updateActiveWindow() {
+ 			if newID != l.activeWindowID {
+ 				if !l.lastReadyClearedAt.IsZero() && l.lastReadyWindowID != "" {
+ 					sinceClear := time.Since(l.lastReadyClearedAt)
+-					if sinceClear <= loopPostReadyStabilize && l.activeWindowID == l.lastReadyWindowID && newID != l.lastReadyWindowID {
++					if sinceClear >= 0 && sinceClear <= loopPostReadyStabilize &&
++						l.activeWindowID == l.lastReadyWindowID && newID != l.lastReadyWindowID &&
++						!slonNativeFocusMode() {
+ 						// The just-created window lost the active marker to our own
+ 						// settle churn (e.g. a regroup when ssh connects) within the
+ 						// post-ready hold. The old behaviour only suppressed the
+ 						// daemon's bookkeeping and left tmux stranded on window 1 for
+ 						// the whole hold; instead pull tmux back onto the new window,
+-						// unless the user themselves just switched away.
++						// unless the user themselves just switched away. The native GUI
++						// selects directly via tmux and is invisible to the action tracker,
++						// so it must not be overridden by this TUI-specific heuristic.
+ 						userAct := l.coord.LastUserWindowActionAt()
+ 						if userAct.IsZero() || time.Since(userAct) > loopStructuralDriftWindow {
+ 							if l.reassertActiveWindow(l.lastReadyWindowID, "post_ready", newID) {
+diff --git a/cmd/tabby/internal/daemon/slon_click_focus_test.go b/cmd/tabby/internal/daemon/slon_click_focus_test.go
+new file mode 100644
+index 0000000..afe8028
+--- /dev/null
++++ b/cmd/tabby/internal/daemon/slon_click_focus_test.go
+@@ -0,0 +1,66 @@
++package daemon
++
++import (
++	"fmt"
++	"os/exec"
++	"strings"
++	"testing"
++	"time"
++
++	"github.com/brendandebeasi/tabby/pkg/tmux"
++)
++
++// A real tmux server reproduces the delayed first refresh after a new tab:
++// the user has already selected another window when the daemon observes it.
++func TestSlonClickSurvivesNewWindowTimeout(t *testing.T) {
++	socket := fmt.Sprintf("slon-click-focus-%d", time.Now().UnixNano())
++	t.Setenv("TMUX", "")
++	run := func(args ...string) string {
++		t.Helper()
++		out, err := exec.Command("tmux", append([]string{"-L", socket}, args...)...).CombinedOutput()
++		if err != nil {
++			t.Fatalf("tmux %v: %s (%v)", args, out, err)
++		}
++		return strings.TrimSpace(string(out))
++	}
++	run("-f", "/dev/null", "new-session", "-d", "-s", "projects", "sleep 60")
++	t.Cleanup(func() { _ = exec.Command("tmux", "-L", socket, "kill-server").Run() })
++	run("new-window", "-d", "-t", "projects:", "sleep 60")
++	old := run("display-message", "-p", "-t", "projects:0", "#{window_id}")
++	target := run("display-message", "-p", "-t", "projects:1", "#{window_id}")
++	socketPath := run("display-message", "-p", "-t", "projects", "#{socket_path}")
++	t.Setenv("TMUX", socketPath+",0,0")
++	oldSession := tmux.SessionTarget()
++	tmux.SetSessionTarget("projects")
++	t.Cleanup(func() { tmux.SetSessionTarget(oldSession) })
++
++	cases := []struct {
++		name   string
++		native bool
++		age    time.Duration
++	}{
++		{"late refresh in terminal", false, 48 * time.Second},
++		{"GUI click during stabilization", true, loopNewWindowReadyTimeout + 100*time.Millisecond},
++	}
++	for _, tc := range cases {
++		t.Run(tc.name, func(t *testing.T) {
++			native := "0"
++			if tc.native {
++				native = "1"
++			}
++			run("set-option", "-g", "@slon_native_sidebar", native)
++			run("select-window", "-t", "projects:"+target)
++			c := newTestCoordinator(t)
++			c.sessionID = "projects"
++			c.windows = []tmux.Window{{ID: old, Active: true}, {ID: target}}
++			c.newWindowStatus = NewWindowStatus{State: "ready", WindowID: old, Created: time.Now().Add(-tc.age)}
++			l := NewLoop(c, nil, nil)
++			l.activeWindowID = old
++			l.updateActiveWindow()
++			actual := run("display-message", "-p", "-t", "projects", "#{window_id}")
++			if actual != target || l.activeWindowID != target {
++				t.Fatalf("click selected %s, tmux=%s daemon=%s", target, actual, l.activeWindowID)
++			}
++		})
++	}
++}

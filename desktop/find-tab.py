@@ -2,8 +2,8 @@
 """Search current session's terminals by agent title or project, without dependencies."""
 import curses
 import json
-import os
 import locale
+import os
 from pathlib import Path
 import shlex
 import signal
@@ -16,8 +16,120 @@ def tmux(*args):
     return subprocess.check_output(['tmux', *args], text=True, timeout=5).strip()
 
 
+def grok_session_title(title, shell_pid):
+    """Session name Grok puts in the terminal title. See grok_title.go."""
+    osc = _grok_title_from_osc(title)
+    disk = _grok_title_from_process(shell_pid)
+    if not osc:
+        return disk
+    if not disk:
+        return osc
+    for mark in ('…', '...'):
+        if osc.endswith(mark):
+            prefix = osc[:-len(mark)].rstrip(' .')
+            if prefix and disk.startswith(prefix):
+                return disk
+    return osc
+
+
+def _grok_title_from_osc(title):
+    title = ' '.join((title or '').split())
+    if not title or title == 'grok':
+        return ''
+    if title.endswith(' - grok'):
+        title = title[:-len(' - grok')].strip()
+    title = _strip_grok_chrome(title)
+    if not title or _is_grok_status(title):
+        return ''
+    if ' - ' in title:
+        name = title.split(' - ', 1)[1].strip()
+        if not name or _is_grok_status(name):
+            return ''
+        return name
+    return title
+
+
+def _strip_grok_chrome(title):
+    statuses = ('action required', 'approval required')
+    while title:
+        first = title[0]
+        if _is_grok_spinner(first):
+            rest = title[1:].strip()
+            if rest.startswith('- '):
+                title = rest[2:].strip()
+                continue
+            if not rest:
+                return ''
+        lower = title.lower()
+        stripped = False
+        for prefix in statuses:
+            if lower.startswith(prefix):
+                title = title[len(prefix):].strip()
+                if title.startswith('- '):
+                    title = title[2:].strip()
+                stripped = True
+                break
+        if not stripped:
+            break
+    return title.strip()
+
+
+def _is_grok_spinner(char):
+    code = ord(char)
+    return 0x2800 <= code <= 0x28FF or 0x25D0 <= code <= 0x25D3
+
+
+def _is_grok_status(text):
+    return text.strip().lower() in {
+        'waiting for response…', 'waiting for response...', 'waiting for response',
+        'working', 'thinking', 'compacting', 'action required', 'approval required',
+    }
+
+
+def _grok_title_from_process(shell_pid):
+    try:
+        pid = int(shell_pid)
+    except (TypeError, ValueError):
+        return ''
+    if pid <= 0:
+        return ''
+    children = Path(f'/proc/{pid}/task/{pid}/children')
+    pids = [pid]
+    try:
+        pids[1:] = [int(item) for item in children.read_text().split()]
+    except (OSError, ValueError):
+        pass
+    for child in pids:
+        try:
+            if Path(f'/proc/{child}/comm').read_text().strip() != 'grok':
+                continue
+        except OSError:
+            continue
+        fd_dir = Path(f'/proc/{child}/fd')
+        try:
+            fds = list(fd_dir.iterdir())
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(fd)
+            except OSError:
+                continue
+            if '/.grok/sessions/' not in target or not target.endswith('/events.jsonl') or '/subagents/' in target:
+                continue
+            summary = Path(target).parent / 'summary.json'
+            try:
+                data = json.loads(summary.read_text())
+            except (OSError, json.JSONDecodeError):
+                continue
+            title = data.get('generated_title')
+            if isinstance(title, str) and title.strip():
+                return title.strip()
+    return ''
+
+
 def entries(session):
-    fields = ['window_id', 'pane_id', 'pane_current_command', 'pane_current_path', 'pane_title', 'window_name', '@tabby_group', '@tabby_name_locked', 'pane_active', '@slon_chat_tag']
+    fields = ['window_id', 'pane_id', 'pane_current_command', 'pane_current_path', 'pane_title', 'window_name', '@tabby_group', '@tabby_name_locked', 'pane_active', 'pane_pid', '@slon_chat_tag']
     fmt = '\x1f'.join('#{' + f + '}' for f in fields)
     rows = {}
     try:
@@ -32,13 +144,15 @@ def entries(session):
         parts = line.split('\x1f')
         if len(parts) != len(fields):
             continue
-        wid, pid, command, cwd, title, name, group, locked, active, chat_tag = parts
+        wid, pid, command, cwd, title, name, group, locked, active, shell_pid, chat_tag = parts
         if 'sidebar' in command or 'header' in command:
             continue
         if locked == '1':
             title = name
         elif command in ('codex', 'claude'):
             title = title.removesuffix(' | ' + Path(cwd).name)
+        elif command == 'grok':
+            title = grok_session_title(title, shell_pid) or name or Path(cwd).name
         else:
             title = name or Path(cwd).name
         title = ' '.join(title.split())
@@ -75,7 +189,7 @@ def pick(screen, rows, preview):
                 colors[name] = curses.color_pair(pair) | curses.A_BOLD
     except curses.error:
         colors = {}
-    query, selected = '', 0
+    query, selected, start = '', 0, 0
     previous = None
     while True:
         filtered = matching(rows, query)
@@ -98,10 +212,20 @@ def pick(screen, rows, preview):
         line(2, '┌' + '─'*field_width + '┐')
         line(3, '│ ' + shown.ljust(max(1, field_width-1)) + '│', curses.A_BOLD)
         line(4, '└' + '─'*field_width + '┘')
-        visible = max(1, height-8)
-        start = max(0, selected-visible+1)
+        # Reserve a line on each side of the results for hidden-item counts.
+        # The popup is shorter on small terminals, so shrink the list to fit.
+        show_counts = height >= 10
+        result_top = 7 if show_counts else 6
+        visible = min(12, max(1, height - 9)) if show_counts else max(0, height - 7)
+        start = min(start, max(0, len(filtered) - visible))
+        if visible and selected < start:
+            start = selected
+        elif visible and selected >= start + visible:
+            start = selected - visible + 1
+        if show_counts and start:
+            line(6, f'… ещё выше: {start}', curses.A_DIM)
         for i, row in enumerate(filtered[start:start+visible], start):
-            y = 6+i-start
+            y = result_top+i-start
             selected_attr = curses.A_REVERSE | curses.A_BOLD if i == selected else 0
             # Draw the dots separately so selected rows retain their tag colors.
             x = 1
@@ -117,8 +241,11 @@ def pick(screen, rows, preview):
                     x = screen.getyx()[1]
                 except curses.error:
                     break
+        below = len(filtered) - start - min(visible, len(filtered) - start)
+        if show_counts and below:
+            line(result_top + visible, f'… ещё ниже: {below}', curses.A_DIM)
         if not filtered:
-            line(6, 'Совпадений нет' if query.strip() else 'Введите название задачи или проекта', curses.A_DIM)
+            line(result_top, 'Совпадений нет' if query.strip() else 'Введите название задачи или проекта', curses.A_DIM)
         line(height-1, '↑↓ предпросмотр · Enter оставить · Esc вернуться', curses.A_DIM)
         try: screen.move(3, min(width-3, 3+len(shown)))
         except curses.error: pass
@@ -188,7 +315,7 @@ def main():
         # five-second timeout, or run-shell reports an error over the tab.
         try:
             height = int(tmux('display-message', '-c', client, '-p', '#{client_height}'))
-            popup_height = str(max(3, min(18, height)))
+            popup_height = str(max(3, min(23, height)))
             subprocess.run(['tmux', 'display-popup', '-c', client, '-E', '-w', '85%',
                             '-h', popup_height, command], stdout=subprocess.DEVNULL,
                            stderr=subprocess.DEVNULL, check=False)

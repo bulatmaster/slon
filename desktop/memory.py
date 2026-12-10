@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 
+ICON = Path(__file__).resolve().parent.parent / 'slon/assets/icon.png'
 HELPER = '/usr/local/libexec/agent-terminal-pageout'
 STATE = Path.home() / '.local/state/agent-terminal/sleep'
 CGROOT = Path(f'/sys/fs/cgroup/user.slice/user-{os.getuid()}.slice/user@{os.getuid()}.service/app.slice')
@@ -218,7 +219,7 @@ def main():
         except Exception as e:
             errors.append(f'{window}: {e}')
     if errors:
-        subprocess.run(['notify-send', '-a', 'Агенты', 'Выгрузка памяти', '\n'.join(errors)])
+        subprocess.run(['notify-send', '-a', 'Агенты', '--icon', str(ICON), 'Выгрузка памяти', '\n'.join(errors)])
         print('\n'.join(errors), file=sys.stderr)
         return 1
     return 0

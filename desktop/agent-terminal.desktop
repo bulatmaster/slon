@@ -1,8 +1,8 @@
 [Desktop Entry]
 Type=Application
-Name=Проекты — Alacritty
-Comment=Терминалы агентов с группировкой по проектам
-Exec=alacritty
+Name=SLON
+Comment=Терминалы агентов с графической панелью проектов
+Exec=/usr/bin/python3 /home/bulat/Projects/_environment/slon/desktop/gui/native.py
 Icon=/home/bulat/Projects/_environment/slon/assets/icon.png
 Terminal=false
 Categories=System;TerminalEmulator;

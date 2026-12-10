@@ -29,6 +29,44 @@ class TestAudio extends DictationAudio {
 
 void main() {
   test(
+    'Recording continues offline and is recognized after reconnection',
+    () async {
+      final text = TextEditingController();
+      final audio = TestAudio();
+      var connected = true;
+      var attempts = 0;
+      final voice = RecordedDictation(
+        text,
+        audio: audio,
+        canTranscribe: () => connected,
+        transcribe: (bytes) async {
+          attempts++;
+          expect(bytes, audio.sample);
+          return 'Начало и последние слова';
+        },
+        onMessage: fail,
+        persistDraft: () async {},
+        onComplete: () {},
+      );
+      await voice.toggle();
+      connected = false;
+      expect(voice.recording, isTrue);
+      expect(audio.active, isTrue);
+      await voice.toggle();
+      expect(audio.active, isFalse);
+      expect(voice.hasPendingAudio, isTrue);
+      expect(attempts, 0);
+      connected = true;
+      await voice.toggle();
+      expect(attempts, 1);
+      expect(text.text, 'Начало и последние слова');
+      expect(voice.hasPendingAudio, isFalse);
+      voice.dispose();
+      text.dispose();
+    },
+  );
+
+  test(
     'Recorded dictation sends the whole file and preserves the ending',
     () async {
       final text = TextEditingController(text: 'Предыдущая фраза.');

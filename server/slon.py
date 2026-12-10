@@ -15,15 +15,23 @@ import shlex
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from urllib.request import Request, urlopen
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import visit_history as history
+
 SOCKET = os.environ.get('SLON_SOCKET', 'agent-terminal')
 SESSION = os.environ.get('SLON_SESSION', 'projects')
+PROJECT_TAGS_PATH = Path(os.environ.get(
+    'TABBY_STATE_DIR', Path.home() / '.local/state/agent-terminal/tabby',
+)) / 'project-tags.json'
+TAG_IDS = {'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'}
 FIELDS = ['window_id', 'window_name', 'window_active', '@tabby_group',
           '@tabby_appearance_key', '@agent_attention', '@agent_sleeping',
-          '@tabby_name_locked', 'pane_id', 'pane_title', 'pane_current_command',
+          '@tabby_name_locked', '@slon_chat_tag', 'pane_id', 'pane_title', 'pane_current_command',
           'pane_current_path', 'pane_start_command', 'pane_active']
 
 
@@ -146,25 +154,53 @@ def wait_for_desktop_reclaim():
         termios.tcsetattr(0, termios.TCSAFLUSH, settings)
 
 
+def native_sidebar_mode(action, tty=''):
+    script = Path(__file__).resolve().parents[1] / 'desktop/gui/tui_policy.py'
+    command = [sys.executable, str(script), action]
+    if tty:
+        command.append(tty)
+    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   check=False, timeout=20)
+
+
 def desktop():
     """Keep Alacritty open after mobile takeover until desktop input reclaims it."""
     token = 'desktop-' + uuid.uuid4().hex
     tty = os.ttyname(0)
+    native = os.environ.get('SLON_NATIVE_GUI') == '1'
+    tui = os.environ.get('SLON_TUI_SIDEBAR') == '1'
+    if native or tui:
+        script = Path(__file__).resolve().parents[1] / 'desktop/gui/tui_policy.py'
+        for event in ('attached', 'detached'):
+            tmux('set-hook', '-g', f'client-{event}[87]',
+                 f'run-shell -b "{sys.executable} {script} {event} #{{client_tty}}"')
     while True:
         claim_desktop(token)
+        if native:
+            option('@slon_native_tty', tty)
         child = None
         with control_lock():
             if option('@slon_owner') == token:
                 sync_graphical_environment()
+                if tui:
+                    native_sidebar_mode('terminal', tty)
                 child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION])
         if child:
             try:
-                restore_sidebar_after_attach(token, tty, child)
-            except (RuntimeError, subprocess.TimeoutExpired):
+                if native:
+                    native_sidebar_mode('on', tty)
+                else:
+                    restore_sidebar_after_attach(token, tty, child)
+            except (OSError, RuntimeError, subprocess.SubprocessError):
                 pass  # A sidebar failure shouldn't close the attached client.
             child.wait()
         with control_lock():
             if option('@slon_owner') == token:
+                if native or tui:
+                    try:
+                        native_sidebar_mode('off')
+                    except (OSError, subprocess.SubprocessError):
+                        pass
                 option('@slon_owner', '')
                 option('@slon_device', 'idle')
                 return child.returncode if child else 0
@@ -194,8 +230,47 @@ def windows():
                          path=p['@tabby_appearance_key'] or p['pane_current_path'],
                          cwd=p['pane_current_path'], pane=p['pane_id'],
                          active=p['window_active'] == '1', bell=p['@agent_attention'] == '1',
-                         sleeping=p['@agent_sleeping'] == '1', manual=p['@tabby_name_locked'] == '1')
+                         sleeping=p['@agent_sleeping'] == '1', manual=p['@tabby_name_locked'] == '1',
+                         chatTag=p['@slon_chat_tag'])
     return list(rows.values())
+
+
+def read_project_tags():
+    try:
+        tags = json.loads(PROJECT_TAGS_PATH.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    if tags is None:
+        return {}
+    if not isinstance(tags, dict) or not all(isinstance(tag, str) for tag in tags.values()):
+        raise ValueError('Файл меток проектов повреждён')
+    return tags
+
+
+def set_project_tag(key, tag):
+    if not key or not os.path.isabs(key) or not isinstance(tag, str) or (tag and tag not in TAG_IDS):
+        raise ValueError('Недопустимый проект или цвет метки')
+    directory = PROJECT_TAGS_PATH.parent
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    # Tabby uses the same lock. Each writer modifies the latest saved copy.
+    with PROJECT_TAGS_PATH.with_suffix('.lock').open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        tags = read_project_tags()
+        if tags.get(key, '') == tag:
+            return
+        if tag:
+            tags[key] = tag
+        else:
+            tags.pop(key, None)
+        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=directory,
+                                         prefix='.project-tags-', delete=False) as output:
+            temp = Path(output.name)
+            try:
+                json.dump(tags, output, ensure_ascii=False)
+                output.close()
+                temp.replace(PROJECT_TAGS_PATH)
+            finally:
+                temp.unlink(missing_ok=True)
 
 
 def prepare_window(row):
@@ -217,8 +292,17 @@ def require_owner(token):
         raise ValueError('Управление на другом устройстве. Нажми «Подключиться».')
 
 
+HISTORY_ACTIONS = {'history-back': -1, 'history-forward': 1}
+
+
+def history_move(rows, direction, prepare):
+    by_id = {row['id']: row for row in rows}
+    current = next((row['id'] for row in rows if row['active']), None)
+    history.move(tmux, SESSION, current, by_id, direction, lambda wid: prepare(by_id[wid]))
+
+
 def api(request):
-    if request.get('action', 'list') == 'list':
+    if request.get('action', 'list') in ('list', 'project-tag', 'sleep', 'wake'):
         return _api(request)
     with control_lock():
         return _api(request)
@@ -226,11 +310,60 @@ def api(request):
 
 def _api(request):
     action = request.get('action', 'list')
+    if action == 'project-tag':
+        group = request.get('name')
+        if not isinstance(group, str):
+            raise ValueError('Проект недоступен')
+        keys = json.loads(option('@tabby_project_tag_keys') or '{}')
+        set_project_tag(keys.get(group), request.get('tag'))
+        return dict(ok=True)
     rows = windows()
     if action == 'list':
-        return dict(windows=rows, **control_state(), version=2)
-    require_owner(request.get('token'))
+        keys = json.loads(option('@tabby_project_tag_keys') or '{}')
+        try:
+            tags = read_project_tags() if keys else {}
+        except (ValueError, OSError):
+            tags = {}
+        for row in rows:
+            key = keys.get(row['group'])
+            if isinstance(key, str) and os.path.isabs(key):
+                row['path'] = os.path.normpath(key)
+            row['tag'] = tags.get(key, '')
+            row['canTag'] = bool(key and os.path.isabs(key))
+        available = [row['id'] for row in rows]
+        current = next((row['id'] for row in rows if row['active']), None)
+        items, index = history.read(tmux, SESSION, current, available)
+        return dict(windows=rows, history=history.buttons(items, index, available),
+                    **control_state(), version=2)
     row = next((r for r in rows if r['id'] == request.get('id')), None)
+    if action in ('sleep', 'wake'):
+        if row is None:
+            raise ValueError('Вкладка уже закрыта')
+        socket = tmux('display-message', '-p', '#{socket_path}')
+        server_pid = tmux('display-message', '-p', '#{pid}')
+        env = dict(os.environ, TMUX=f'{socket},{server_pid},0')
+        script = Path(__file__).resolve().parents[1] / 'desktop/memory.py'
+        result = subprocess.run([sys.executable, str(script), action, row['id']],
+                                env=env, capture_output=True, text=True, timeout=180)
+        if result.returncode:
+            raise ValueError(result.stderr.strip() or 'Не удалось изменить состояние вкладки')
+        return dict(ok=True)
+    if action == 'chat-tag':
+        if row is None:
+            raise ValueError('Вкладка уже закрыта')
+        tag = request.get('tag')
+        if not isinstance(tag, str) or (tag and tag not in TAG_IDS):
+            raise ValueError('Недопустимый цвет метки')
+        target = ('set-option', '-w', '-t', row['id'])
+        if tag:
+            tmux(*target, '@slon_chat_tag', tag)
+        else:
+            tmux(*target, '-u', '@slon_chat_tag')
+        return dict(ok=True)
+    require_owner(request.get('token'))
+    if action in HISTORY_ACTIONS:
+        history_move(rows, HISTORY_ACTIONS[action], prepare_window)
+        return dict(ok=True)
     if action not in ('new',) and row is None:
         raise ValueError('Вкладка уже закрыта')
     if action == 'select':
@@ -334,6 +467,53 @@ def paste_upload(request, stream):
     return dict(ok=True)
 
 
+def _recognize_gigaam(audio):
+    token = subprocess.run(
+        [str(Path.home() / '.local/bin/vw'), 'get',
+         'ASR API (asr.turbodesk.ru) — токен', '--stdout'],
+        capture_output=True, text=True, check=True, timeout=10
+    ).stdout.strip()
+    if not token:
+        raise ValueError('Пустой токен GigaAM')
+    call = Request('https://asr.turbodesk.ru/v1/transcribe', data=audio, headers={
+        'Authorization': 'Bearer ' + token,
+        'Content-Type': 'audio/mp4',
+    })
+    with urlopen(call, timeout=20) as response:
+        payload = json.load(response)
+    if not isinstance(payload, dict):
+        raise ValueError('Некорректный ответ GigaAM')
+    return payload.get('text', '')
+
+
+def _recognize_groq(audio):
+    # The same private key and model as the desktop dictate utility.
+    token = (Path.home() / '.config/dictate/groq.key').read_text().strip()
+    if not token:
+        raise ValueError('Пустой ключ Groq')
+    # Groq limits uploads to 25 MB; keep the recording on the phone on failure.
+    if len(audio) > 25_000_000:
+        raise ValueError('Запись слишком большая для резервного распознавания')
+    boundary = 'slon-' + uuid.uuid4().hex
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n'
+            'whisper-large-v3-turbo\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nru\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n'
+            'Привет! Как дела? Хорошо, спасибо.\r\n'
+            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
+            'filename="recording.m4a"\r\nContent-Type: audio/mp4\r\n\r\n').encode() + audio + (
+            f'\r\n--{boundary}--\r\n').encode()
+    call = Request('https://api.groq.com/openai/v1/audio/transcriptions', data=body,
+                   headers={'Authorization': 'Bearer ' + token,
+                            'Content-Type': 'multipart/form-data; boundary=' + boundary,
+                            'User-Agent': 'curl/8.23.0'})
+    with urlopen(call, timeout=55) as response:
+        payload = json.load(response)
+    if not isinstance(payload, dict):
+        raise ValueError('Некорректный ответ Groq')
+    return payload.get('text', '')
+
+
 def transcribe_upload(request, stream):
     require_owner(request.get('token'))
     size = request.get('size')
@@ -343,21 +523,12 @@ def transcribe_upload(request, stream):
     if len(audio) != size or audio[4:8] != b'ftyp':
         raise ValueError('Получена неполная или повреждённая запись')
     try:
-        token = subprocess.run(
-            [str(Path.home() / '.local/bin/vw'), 'get',
-             'ASR API (asr.turbodesk.ru) — токен', '--stdout'],
-            capture_output=True, text=True, check=True, timeout=12
-        ).stdout.strip()
-        if not token:
-            raise ValueError('Пустой токен')
-        call = Request('https://asr.turbodesk.ru/v1/transcribe', data=audio, headers={
-            'Authorization': 'Bearer ' + token,
-            'Content-Type': 'audio/mp4',
-        })
-        with urlopen(call, timeout=75) as response:
-            transcript = json.load(response).get('text', '')
-    except (OSError, subprocess.SubprocessError, ValueError) as error:
-        raise RuntimeError('Служба распознавания недоступна') from error
+        transcript = _recognize_gigaam(audio)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        try:
+            transcript = _recognize_groq(audio)
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            raise RuntimeError('Оба сервиса распознавания недоступны; запись сохранена для повтора') from error
     if not isinstance(transcript, str) or not transcript.strip():
         raise ValueError('Речь в записи не распознана')
     return dict(text=transcript.strip())
@@ -479,6 +650,10 @@ def main():
         watch()
     elif args == ['desktop'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
         desktop()
+    elif len(args) == 1 and args[0] in HISTORY_ACTIONS and not os.environ.get('SSH_ORIGINAL_COMMAND'):
+        with control_lock():
+            if control_state()['device'] != 'mobile':
+                history_move(windows(), HISTORY_ACTIONS[args[0]], lambda _: None)
     elif len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
     elif len(args) == 2 and args[0] in ('api', 'image', 'paste', 'speech') and len(args[1]) < 10000:

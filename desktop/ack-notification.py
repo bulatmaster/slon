@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Clear an unread badge only after a continuous two-second visit."""
 from pathlib import Path
+import os
 import re
 import subprocess
 import sys
 import time
 import uuid
-from navigation import remember
+from navigation import remember, windows
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
+import visit_history as history
 
 DELAY = 2.0
 
@@ -31,6 +35,11 @@ def main(args):
         tmux('if-shell', '-t', session, '-F', condition,
              'set-option -w -t ' + window + ' -u @agent_attention')
         return
+    if len(args) > 2:
+        # run-shell may start without TMUX, including on named servers.
+        os.environ['TMUX'] = args[2] + ',0,0'
+    if tmux('show-options', '-t', session, '-qv', '@agent_preview') != '1':
+        history.observe(tmux, session, window, [wid for wid, _ in windows(session)])
     remember(session, window)
     token = uuid.uuid4().hex
     tmux('set-option', '-t', session, '@agent_view_token', token)

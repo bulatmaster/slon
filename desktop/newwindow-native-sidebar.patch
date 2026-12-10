@@ -1,0 +1,5 @@
+--- a/cmd/tabby/internal/newwindow/newwindow.go
++++ b/cmd/tabby/internal/newwindow/newwindow.go
+@@ -57 +57 @@
+-	sidebarEnabled := readTmuxOption("@tabby_sidebar") == "enabled" && !cfg.noSidebar
++	sidebarEnabled := readTmuxOption("@tabby_sidebar") == "enabled" && !cfg.noSidebar && readTmuxOption("@slon_native_sidebar") != "1"

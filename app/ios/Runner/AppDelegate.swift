@@ -1,10 +1,60 @@
 import Flutter
 import UIKit
 import PhotosUI
+import AVFoundation
 
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate, PHPickerViewControllerDelegate {
   private var imageResult: FlutterResult?
+  private var recorder: AVAudioRecorder?
+  private var audioDirectory: URL {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  }
+  private var activeAudio: URL { audioDirectory.appendingPathComponent("dictation-active.m4a") }
+  private var pendingAudio: URL { audioDirectory.appendingPathComponent("dictation-pending.m4a") }
+
+  private func firstResponder(in view: UIView) -> UIView? {
+    if view.isFirstResponder { return view }
+    for child in view.subviews {
+      if let found = firstResponder(in: child) { return found }
+    }
+    return nil
+  }
+
+  private func isRussianKeyboard() -> Bool {
+    let windows = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+      .flatMap { $0.windows }
+    let language = windows.compactMap { firstResponder(in: $0)?.textInputMode?.primaryLanguage }.first
+    return language?.lowercased().split(separator: "-").first == "ru"
+  }
+
+  private func startRecording(_ result: @escaping FlutterResult) {
+    AVAudioSession.sharedInstance().requestRecordPermission { [weak self] allowed in
+      DispatchQueue.main.async {
+        guard let self = self else { result(FlutterError(code: "audio", message: "Запись недоступна", details: nil)); return }
+        guard allowed else { result(FlutterError(code: "permission", message: "Разреши доступ к микрофону в настройках SLON", details: nil)); return }
+        do {
+          guard self.recorder == nil, !FileManager.default.fileExists(atPath: self.pendingAudio.path) else {
+            throw NSError(domain: "SLON", code: 1, userInfo: [NSLocalizedDescriptionKey: "Сначала обработай сохранённую запись"])
+          }
+          try FileManager.default.createDirectory(at: self.audioDirectory, withIntermediateDirectories: true)
+          let session = AVAudioSession.sharedInstance()
+          try session.setCategory(.playAndRecord, mode: .default, options: [.defaultToSpeaker, .allowBluetooth])
+          try session.setActive(true)
+          let audio = try AVAudioRecorder(url: self.activeAudio, settings: [
+            AVFormatIDKey: Int(kAudioFormatMPEG4AAC),
+            AVSampleRateKey: 16000,
+            AVNumberOfChannelsKey: 1,
+            AVEncoderBitRateKey: 48000,
+          ])
+          guard audio.record() else { throw NSError(domain: "SLON", code: 2, userInfo: [NSLocalizedDescriptionKey: "Не удалось начать запись"]) }
+          self.recorder = audio
+          result(nil)
+        } catch { result(FlutterError(code: "audio", message: error.localizedDescription, details: nil)) }
+      }
+    }
+  }
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
@@ -18,6 +68,24 @@ import PhotosUI
     channel.setMethodCallHandler { [weak self] call, result in
       guard let self = self else { result(FlutterError(code: "unavailable", message: nil, details: nil)); return }
       switch call.method {
+      case "isRussianKeyboard": result(self.isRussianKeyboard())
+      case "startDictation": self.startRecording(result)
+      case "stopDictation":
+        guard let audio = self.recorder else { result(FileManager.default.fileExists(atPath: self.pendingAudio.path)); return }
+        audio.stop()
+        self.recorder = nil
+        do {
+          try FileManager.default.moveItem(at: self.activeAudio, to: self.pendingAudio)
+          try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+          result(true)
+        } catch { result(FlutterError(code: "audio", message: error.localizedDescription, details: nil)) }
+      case "pendingDictationPath":
+        result(FileManager.default.fileExists(atPath: self.pendingAudio.path) ? self.pendingAudio.path : nil)
+      case "discardDictation":
+        do {
+          if FileManager.default.fileExists(atPath: self.pendingAudio.path) { try FileManager.default.removeItem(at: self.pendingAudio) }
+          result(nil)
+        } catch { result(FlutterError(code: "audio", message: error.localizedDescription, details: nil)) }
       case "openUrl":
         guard let text = call.arguments as? String, let url = URL(string: text),
               ["http", "https"].contains(url.scheme?.lowercased() ?? "") else {

@@ -15,7 +15,7 @@ Port 2222
 ListenAddress 192.168.0.100
 HostKey /etc/ssh/ssh_host_ed25519_key
 PidFile /run/sshd-slon.pid
-AllowUsers bulat@192.168.0.102
+AllowUsers bulat@192.168.0.102 bulat@192.168.0.104
 AuthorizedKeysFile /etc/ssh/slon_phone_authorized_keys
 AuthenticationMethods publickey
 PubkeyAuthentication yes
@@ -42,7 +42,7 @@ cat > /etc/ssh/slon-lan.nft <<'NFT'
 table inet slon_lan {
     chain input {
         type filter hook input priority -10; policy accept;
-        tcp dport 2222 ip saddr != 192.168.0.102 drop
+        tcp dport 2222 ip saddr != { 192.168.0.102, 192.168.0.104 } drop
         meta nfproto ipv6 tcp dport 2222 drop
     }
 }

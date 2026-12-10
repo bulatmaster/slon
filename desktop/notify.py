@@ -11,6 +11,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parent
+ICON = ROOT.parent / 'slon/assets/icon.png'
 STATE = Path.home() / '.local/state/agent-terminal/notifications'
 
 
@@ -97,7 +98,7 @@ def main(argv):
         if kind != 'bell' and previous.get('kind') == kind and previous.get('event_id') == event_id and age < 2:
             return
         tmux('set-option', '-w', '-t', window, '@agent_attention', '1')
-        command = ['notify-send', '--app-name=Агенты', '--icon=Alacritty', '--category=im.received', '--expire-time=2000', '--print-id']
+        command = ['notify-send', '--app-name=Агенты', f'--icon={ICON}', '--category=im.received', '--expire-time=2000', '--print-id']
         if age < 4 and previous.get('id'):
             command += ['--replace-id', str(previous['id'])]
         result = subprocess.check_output(command + [summary, body], text=True, timeout=5).strip()

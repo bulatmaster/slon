@@ -1,3 +1,17 @@
 outputs/
 *.apk
 *.log
+
+# Local dependencies, credentials and generated build output
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+node_modules/
+*.session
+*.session-journal
+*.pem
+*.key
+app/ios/.bsp/
+app/ios/xtool/.xtool-tmp/

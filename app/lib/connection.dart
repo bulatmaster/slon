@@ -16,6 +16,11 @@ class SlonConnection extends ChangeNotifier {
   static const storage = FlutterSecureStorage();
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> windows = [];
+  Map<String, dynamic> sessionHistory = const {};
+
+  bool canNavigateHistory(int direction) =>
+      connected && sessionHistory[direction < 0 ? 'back' : 'forward'] == true;
+
   final terminal = SlonTerminal(maxLines: 10000);
   SSHClient? _host, _jump;
   SSHSession? _shell, _watch;
@@ -326,16 +331,25 @@ class SlonConnection extends ChangeNotifier {
     String action, {
     String? id,
     String? name,
+    String? tag,
   }) async {
     if (_host == null) throw StateError('Сначала подключись');
     final request = base64Url.encode(
       utf8.encode(
-        jsonEncode({'action': action, 'token': token, 'id': id, 'name': name}),
+        jsonEncode({
+          'action': action,
+          'token': token,
+          'id': id,
+          'name': name,
+          'tag': tag,
+        }),
       ),
     );
     final output = await _host!
         .run('api $request')
-        .timeout(const Duration(seconds: 10));
+        .timeout(
+          Duration(seconds: action == 'sleep' || action == 'wake' ? 190 : 10),
+        );
     final data = jsonDecode(utf8.decode(output)) as Map<String, dynamic>;
     if (data['error'] != null) throw StateError(data['error']);
     return Map<String, dynamic>.from(data['result']);
@@ -345,6 +359,7 @@ class SlonConnection extends ChangeNotifier {
     final generation = _generation;
     final result = await command('list');
     if (generation != _generation) return;
+    sessionHistory = (result['history'] as Map<String, dynamic>?) ?? const {};
     windows = (result['windows'] as List)
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
@@ -353,6 +368,22 @@ class SlonConnection extends ChangeNotifier {
 
   Map<String, dynamic>? get current =>
       windows.where((w) => w['active'] == true).firstOrNull;
+
+  Future<void> setProjectTag(String group, String tag) async {
+    await command('project-tag', name: group, tag: tag);
+    await refresh();
+  }
+
+  Future<void> setChatTag(String id, String tag) async {
+    await command('chat-tag', id: id, tag: tag);
+    await refresh();
+  }
+
+  Future<void> setSleeping(String id, bool sleeping) async {
+    await command(sleeping ? 'sleep' : 'wake', id: id);
+    await refresh();
+  }
+
   Future<void> act(String action, {String? id, String? name}) async {
     if (!controlling) await takeControl();
     // execute() confirms SSH channel creation before tmux publishes its owner.

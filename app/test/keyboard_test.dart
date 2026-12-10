@@ -17,6 +17,35 @@ class ConnectedTerminal extends SlonConnection {
   Future<void> load() async {}
 }
 
+class TaggedProjectsConnection extends ConnectedTerminal {
+  TaggedProjectsConnection() {
+    profile = {};
+    windows = [
+      {
+        'id': '@1',
+        'title': 'Test agent',
+        'group': 'Tagged project',
+        'path': '/test',
+        'active': true,
+        'tag': 'blue',
+        'canTag': true,
+      },
+    ];
+  }
+
+  @override
+  Future<void> setProjectTag(String group, String tag) async {
+    windows.singleWhere((row) => row['group'] == group)['tag'] = tag;
+    emit();
+  }
+
+  @override
+  Future<void> setChatTag(String id, String tag) async {
+    windows.singleWhere((row) => row['id'] == id)['chatTag'] = tag;
+    emit();
+  }
+}
+
 class ToolbarTerminal extends ConnectedTerminal {
   ToolbarTerminal() {
     terminal.onOutput = output.add;
@@ -34,6 +63,56 @@ class ToolbarTerminal extends ConnectedTerminal {
 }
 
 void main() {
+  testWidgets('Back dismisses the terminal keyboard before leaving SLON', (
+    tester,
+  ) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    var exitRequests = 0;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'SystemNavigator.pop') exitRequests++;
+      return null;
+    });
+    addTearDown(
+      () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+    addTearDown(tester.view.resetViewInsets);
+
+    final connection = ConnectedTerminal();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    final keyboard = find.byTooltip('Открыть клавиатуру');
+    await tester.tap(keyboard);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(exitRequests, 0);
+    expect(connection.controlling, isTrue);
+    expect(keyboard, findsOneWidget);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tester.tap(keyboard);
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 240);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(exitRequests, 1);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('Minimizing keeps terminal control, detaching releases it', (
     tester,
   ) async {
@@ -230,6 +309,88 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('Project tags can change while the laptop has terminal control', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 700);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final connection = TaggedProjectsConnection();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    connection.controlling = false;
+    connection.emit();
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.menu));
+    await tester.pumpAndSettle();
+    final drawer = find.byType(Drawer);
+    final project = find.descendant(
+      of: drawer,
+      matching: find.text('Tagged project'),
+    );
+    final dot = find.descendant(
+      of: drawer,
+      matching: find.byIcon(Icons.circle),
+    );
+    expect(tester.widget<Icon>(dot).color, const Color(0xff0a84ff));
+    await tester.longPress(project);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Фиолетовый'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Icon>(dot).color, const Color(0xffbf5af2));
+    expect(connection.controlling, isFalse);
+    await tester.longPress(project);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Без метки'));
+    await tester.pumpAndSettle();
+    expect(dot, findsNothing);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets(
+    'Chat menu sets and clears a tag while desktop owns the terminal',
+    (tester) async {
+      final connection = TaggedProjectsConnection()..controlling = false;
+      await tester.pumpWidget(
+        MaterialApp(home: Workspace(connection: connection)),
+      );
+      await tester.pump();
+      await tester.tap(find.byIcon(Icons.menu));
+      await tester.pumpAndSettle();
+      final drawer = find.byType(Drawer);
+      final chat = find.descendant(
+        of: drawer,
+        matching: find.text('Test agent'),
+      );
+      final dot = find.descendant(
+        of: drawer,
+        matching: find.byWidgetPredicate(
+          (widget) => widget is Icon && widget.semanticLabel == 'Красный',
+        ),
+      );
+
+      Future<void> setColor(String color) async {
+        await tester.longPress(chat);
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Цвет метки'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text(color));
+        await tester.pumpAndSettle();
+      }
+
+      await setColor('Красный');
+      expect(tester.widget<Icon>(dot).color, const Color(0xffff453a));
+      expect(connection.windows.single['tag'], 'blue');
+      expect(connection.controlling, isFalse);
+      await setColor('Без метки');
+      expect(dot, findsNothing);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('Keyboard button opens terminal IME; no separate composer', (
     tester,
   ) async {
@@ -303,7 +464,6 @@ void main() {
     await tap('Enter');
     expect(connection.output, [
       '\x1b[1;5D',
-      '\x1b[1;3C',
       '?',
       '/',
       '\r',
@@ -336,7 +496,25 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Choosing a command inserts it without pressing Enter', (
+  testWidgets('Slash opens the keyboard and types slash in the terminal', (
+    tester,
+  ) async {
+    final connection = ToolbarTerminal();
+    await tester.pumpWidget(
+      MaterialApp(home: Workspace(connection: connection)),
+    );
+    await tester.pump();
+    expect(tester.testTextInput.isVisible, isFalse);
+    await tester.tap(find.text('/'));
+    await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isTrue);
+    tester.testTextInput.enterText('status');
+    await tester.pump();
+    expect(connection.output, ['/', 'status']);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Choosing a command opens the keyboard and waits for Enter', (
     tester,
   ) async {
     final connection = ToolbarTerminal();
@@ -345,16 +523,63 @@ void main() {
     );
     await tester.pump();
     connection.terminal.write('\x1b[?2004h');
+    expect(tester.testTextInput.isVisible, isFalse);
     await tester.tap(find.text('Команды'));
     await tester.pumpAndSettle();
+    expect(tester.testTextInput.isVisible, isFalse);
     await tester.tap(find.text('/compact'));
     await tester.pumpAndSettle();
     const paste = '\x1b[200~/compact\x1b[201~';
     expect(connection.output, [paste]);
+    expect(tester.testTextInput.isVisible, isTrue);
     await tester.tap(find.byTooltip('Отправить'));
     await tester.pump();
     expect(connection.output, [paste, '\r']);
     await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('Terminal can request English and return to the current layout', (
+    tester,
+  ) async {
+    const platform = MethodChannel('slon/platform');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (_) async => true);
+    final ime = TerminalIme(
+      terminal: Terminal(),
+      onComposing: (_) {},
+      scrollToBottom: () {},
+      isKeyboardVisible: () => tester.testTextInput.isVisible,
+    );
+    try {
+      await ime.show();
+      expect(tester.testTextInput.setClientArgs?['hintLocales'], isEmpty);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], isTrue);
+
+      await ime.show(preferEnglish: true);
+      await tester.pump(const Duration(milliseconds: 350));
+      expect(tester.testTextInput.setClientArgs?['hintLocales'], ['en-US']);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], isFalse);
+      expect(tester.testTextInput.isVisible, isTrue);
+
+      // The user can still choose a Cyrillic layout for this input.
+      tester.testTextInput.updateEditingValue(
+        const TextEditingValue(text: '  привет'),
+      );
+      await tester.pump();
+      expect(ime.composingText, 'привет');
+      expect(tester.testTextInput.setClientArgs?['hintLocales'], isEmpty);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], isTrue);
+
+      ime.flush();
+      await ime.show(preferEnglish: true);
+      ime.close();
+      await ime.show();
+      expect(tester.testTextInput.setClientArgs?['hintLocales'], isEmpty);
+      expect(tester.testTextInput.setClientArgs?['autocorrect'], isTrue);
+    } finally {
+      ime.close();
+      messenger.setMockMethodCallHandler(platform, null);
+    }
   });
 
   testWidgets('An armed Ctrl consumes a Cyrillic IME key as a shortcut', (

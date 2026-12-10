@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Toggle the dock on desktop; open a readable overlay on narrow clients."""
 from pathlib import Path
+import os
 import shlex
 import subprocess
 import sys
@@ -23,7 +24,8 @@ def main():
     columns, session = info.split('|')
     overlay, width = geometry(int(columns))
     if not overlay:
-        subprocess.run([str(TABBY), 'hook', 'toggle-collapse-sidebar'], check=True)
+        env = dict(os.environ, TABBY_INVOKING_TTY=client)
+        subprocess.run([str(TABBY), 'hook', 'toggle-collapse-sidebar'], env=env, check=True)
         return
     cache = Path.home() / '.cache/agent-terminal'
     cache.mkdir(parents=True, exist_ok=True)

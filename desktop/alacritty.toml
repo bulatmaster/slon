@@ -11,7 +11,7 @@ family = "Hack"
 background = "#232629"
 foreground = "#eff0f1"
 [terminal.shell]
-program = "/home/bulat/Projects/_environment/agent-terminal/session"
+program = "/home/bulat/Projects/_environment/slon/desktop/session"
 # Linux physical keys: T/Е=20, W/Ц=17, C/С=46, V/М=47, P/З=25.
 [keyboard]
 bindings = [

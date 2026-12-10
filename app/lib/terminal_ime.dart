@@ -1,9 +1,10 @@
 import 'dart:async';
+import 'dart:ui' show Locale;
 
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
-/// Gives the Android keyboard one word to compose before it goes to the PTY.
+/// Gives the mobile keyboard one word to compose before it goes to the PTY.
 class TerminalIme with TextInputClient {
   TerminalIme({
     required this.terminal,
@@ -32,6 +33,7 @@ class TerminalIme with TextInputClient {
   Timer? _languageTimer;
   int _generation = 0;
   bool _russian = false;
+  bool _preferEnglish = false;
   bool _reportedRussian = false;
   bool _inferredRussian = false;
   bool _checking = false;
@@ -52,14 +54,18 @@ class TerminalIme with TextInputClient {
     }
   }
 
-  Future<void> show() async {
+  Future<void> show({bool preferEnglish = false}) async {
     final generation = ++_generation;
     final reported = await _isRussian();
     if (generation != _generation) return;
-    final russian = _keyboardLanguage(reported);
+    final russian = _keyboardLanguage(reported) && !preferEnglish;
+    final preferenceChanged = _preferEnglish != preferEnglish;
+    _preferEnglish = preferEnglish;
     if (_connection?.attached != true ||
+        preferenceChanged ||
+        (preferEnglish && !isKeyboardVisible()) ||
         (russian != _russian && !isComposing)) {
-      _attach(russian);
+      _attach(russian, value: _value);
     }
     _connection!.show();
     _languageTimer ??= Timer.periodic(
@@ -84,6 +90,7 @@ class TerminalIme with TextInputClient {
         autocorrect: russian,
         enableSuggestions: russian,
         enableIMEPersonalizedLearning: false,
+        hintLocales: _preferEnglish ? const [Locale('en', 'US')] : const [],
         inputAction: TextInputAction.newline,
         keyboardAppearance: Brightness.dark,
       ),
@@ -91,7 +98,8 @@ class TerminalIme with TextInputClient {
   }
 
   Future<void> _checkLayout() async {
-    if (_connection?.attached != true ||
+    if (_preferEnglish ||
+        _connection?.attached != true ||
         !isKeyboardVisible() ||
         isComposing ||
         _checking) {
@@ -122,6 +130,7 @@ class TerminalIme with TextInputClient {
     _languageTimer = null;
     if (_connection?.attached == true) _connection!.close();
     _connection = null;
+    _preferEnglish = false;
     _inferredRussian = false;
     if (isComposing) onComposing(null);
     _value = _initial;
@@ -168,6 +177,7 @@ class TerminalIme with TextInputClient {
     final russianWord = _russianWord.hasMatch(inserted);
     if (russianWord && !_russian) {
       // Some multilingual keyboards report a Latin subtype while typing Cyrillic.
+      _preferEnglish = false;
       _inferredRussian = true;
       _attach(true, value: value);
       _connection!.show();

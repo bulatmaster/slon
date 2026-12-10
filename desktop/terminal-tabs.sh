@@ -9,7 +9,7 @@ if [[ -n ${TMUX:-} ]]; then
     current_socket=$(tmux display-message -p '#{socket_path}')
     target_socket=$(tmux -L agent-terminal display-message -p '#{socket_path}')
     if [[ "$current_socket" == "$target_socket" ]]; then
-        python3 "$HOME/Projects/_environment/agent-terminal/gui/tui_policy.py" terminal "$(tmux display-message -p '#{client_tty}')"
+        python3 "$HOME/Projects/_environment/slon/desktop/gui/tui_policy.py" terminal "$(tmux display-message -p '#{client_tty}')"
         exec tmux -L agent-terminal switch-client -t '=projects'
     fi
     echo 'Ты уже внутри другого tmux. Сначала отключись от него: Ctrl+B, затем D; потом запусти скрипт снова.' >&2

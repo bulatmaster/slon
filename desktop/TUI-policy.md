@@ -10,3 +10,17 @@
 `client-attached[87]`, `client-detached[87]`. Режим телефона сохраняется.
 
 Проверка: `cd agent-terminal/gui && python3 -m unittest -v test_tui_policy`.
+
+## Проверка установленного Tabby
+
+Если TUI появляется рядом с графической панелью при `@slon_native_sidebar=1`,
+проверить установленный бинарник, а не только daemon: команда `new-window`
+тоже должна учитывать этот флаг (`newwindow-native-sidebar.patch`).
+6 декабря 2026 исправление применено к установленным исходникам, Tabby
+пересобран и заменён без перезапуска агентов. Проверка до замены падала,
+после замены проходит:
+
+```sh
+cd ~/Projects/_environment/slon/desktop/gui
+python3 -m unittest test_sidebar_mode.SidebarModeTest.test_new_window_skips_tui_only_in_native_mode test_tui_policy
+```

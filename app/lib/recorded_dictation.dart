@@ -37,6 +37,7 @@ class RecordedDictation extends Dictation {
     required this.onMessage,
     required this.onComplete,
     required this.persistDraft,
+    this.canTranscribe,
     DictationAudio? audio,
   }) : audio = audio ?? DictationAudio() {
     _restored = _restore();
@@ -47,6 +48,7 @@ class RecordedDictation extends Dictation {
   final void Function(String) onMessage;
   final VoidCallback onComplete;
   final Future<void> Function() persistDraft;
+  final bool Function()? canTranscribe;
   final DictationAudio audio;
   late final Future<void> _restored;
 
@@ -82,7 +84,7 @@ class RecordedDictation extends Dictation {
     } on PlatformException {
       // Recording can still be started again through the normal controls.
     } on MissingPluginException {
-      // Only Android installs the recording channel.
+      // The native recording channel is unavailable on this platform.
     }
   }
 
@@ -126,7 +128,11 @@ class RecordedDictation extends Dictation {
         onMessage(error.message ?? 'Не удалось завершить запись.');
       }
     }
-    if (_pending && recognize && !_interrupted && !_disposed) {
+    if (_pending &&
+        recognize &&
+        !_interrupted &&
+        !_disposed &&
+        (canTranscribe?.call() ?? true)) {
       await _recognize();
     } else {
       _setStage(_Stage.idle);

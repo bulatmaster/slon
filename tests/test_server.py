@@ -6,6 +6,8 @@ from pathlib import Path
 import pty
 import select
 import subprocess
+import sys
+import tempfile
 import termios
 import time
 import unittest
@@ -30,6 +32,41 @@ class ServerTest(unittest.TestCase):
 
     def call(self, action, **kw):
         return server.api(dict(action=action, token='test-owner', id=self.first['id'], **kw))
+
+    def test_visit_history_is_shared_with_desktop_switches(self):
+        hook = Path(server.__file__).resolve().parents[1] / 'desktop/ack-notification.py'
+        server.tmux('set-hook', '-t', server.SESSION, 'session-window-changed',
+                    f"""run-shell "{hook} '#{{session_id}}' '#{{window_id}}' '#{{socket_path}}'" """.strip())
+        first = self.first['id']
+        server.option('@agent_recent_windows', json.dumps([first]))
+        second, third = [
+            server.tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', 'projects:')
+            for _ in range(2)
+        ]
+        server.tmux('select-window', '-t', 'projects:' + second)
+        server.api(dict(action='select', token='test-owner', id=third))
+        self.assertEqual(self.call('list')['history'], dict(back=True, forward=False))
+        with self.assertRaises(ValueError):
+            server.api(dict(action='history-back', token='different-device'))
+        server.option('@slon_device', 'desktop')
+        subprocess.run(
+            [sys.executable, server.__file__, 'history-back'],
+            env=dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION=server.SESSION),
+            check=True,
+        )
+        self.assertEqual(server.tmux('display-message', '-p', '-t', 'projects:', '#{window_id}'), second)
+        server.option('@slon_device', 'mobile')
+        self.assertTrue(self.call('list')['history']['forward'])
+        server.tmux('kill-window', '-t', third)
+        self.assertFalse(self.call('list')['history']['forward'])
+        self.call('history-back')
+        self.assertEqual(server.tmux('display-message', '-p', '-t', 'projects:', '#{window_id}'), first)
+        self.call('history-forward')
+        self.assertEqual(server.tmux('display-message', '-p', '-t', 'projects:', '#{window_id}'), second)
+        self.call('history-back')
+        fourth = server.tmux('new-window', '-P', '-F', '#{window_id}', '-t', 'projects:')
+        self.assertNotEqual(fourth, first)
+        self.assertFalse(self.call('list')['history']['forward'])
 
     def test_image_upload_requires_owner_and_valid_size(self):
         with self.assertRaises(ValueError):
@@ -102,6 +139,35 @@ class ServerTest(unittest.TestCase):
                              {'text': 'Начало и конец'})
             self.assertEqual(upload.call_args.args[0].data, audio)
 
+    def test_dictation_uses_groq_only_when_gigaam_is_unavailable(self):
+        audio = b'\0\0\0\x18ftypM4A recorded audio'
+        request = dict(token='test-owner', size=len(audio))
+        with patch.object(server, '_recognize_gigaam', side_effect=OSError('offline')), \
+             patch.object(server, '_recognize_groq', return_value='  запасной текст  ') as groq:
+            self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)),
+                             {'text': 'запасной текст'})
+            groq.assert_called_once_with(audio)
+        with patch.object(server, '_recognize_gigaam', return_value='основной'), \
+             patch.object(server, '_recognize_groq') as groq:
+            self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)), {'text': 'основной'})
+            groq.assert_not_called()
+        with patch.object(server, '_recognize_gigaam', side_effect=OSError('offline')), \
+             patch.object(server, '_recognize_groq', side_effect=OSError('offline')):
+            with self.assertRaisesRegex(RuntimeError, 'запись сохранена'):
+                server.transcribe_upload(request, io.BytesIO(audio))
+
+    def test_groq_receives_complete_m4a_as_multipart(self):
+        audio = b'\0\0\0\x18ftypM4A actual audio'
+        response = io.BytesIO(b'{"text":"ok"}')
+        with patch.object(server.Path, 'read_text', return_value='example-key'), \
+             patch.object(server, 'urlopen', return_value=response) as upload:
+            self.assertEqual(server._recognize_groq(audio), 'ok')
+            call = upload.call_args.args[0]
+            self.assertEqual(call.full_url, 'https://api.groq.com/openai/v1/audio/transcriptions')
+            self.assertIn(b'whisper-large-v3-turbo', call.data)
+            self.assertIn(audio, call.data)
+            self.assertIn('multipart/form-data; boundary=', call.get_header('Content-type'))
+
     def test_remote_environment_repaired_for_new_windows(self):
         server.tmux('set-environment', '-u', '-t', 'projects', 'DISPLAY')
         original_run = subprocess.run
@@ -127,6 +193,80 @@ class ServerTest(unittest.TestCase):
         self.assertTrue(next(w for w in server.windows() if w['id'] == self.first['id'])['active'])
         self.call('close')
         self.assertEqual(len(server.windows()), 1)
+
+    def test_project_tags_share_tabby_state_without_claiming_terminal(self):
+        server.tmux('set-option', '-w', '-t', self.first['id'], '@tabby_group', 'Parent')
+        keys = {'Parent': '/projects/parent', 'Child': '/projects/parent/child'}
+        server.option('@tabby_project_tag_keys', json.dumps(keys))
+        with tempfile.TemporaryDirectory() as directory:
+            tags = Path(directory) / 'project-tags.json'
+            tags.write_text(json.dumps({keys['Parent']: 'blue', keys['Child']: 'red'}))
+            with patch.object(server, 'PROJECT_TAGS_PATH', tags):
+                row = server.api({'action': 'list'})['windows'][0]
+                self.assertTrue(row['canTag'])
+                self.assertEqual(row['tag'], 'blue')
+                for name, color in ((keys['Parent'], 'green'), ('Parent', 'other')):
+                    with self.assertRaises(ValueError):
+                        server.api(dict(action='project-tag', name=name, tag=color))
+                server.api(dict(action='project-tag', name='Parent', tag='green'))
+                self.assertEqual(json.loads(tags.read_text()),
+                                 {keys['Parent']: 'green', keys['Child']: 'red'})
+                server.api(dict(action='project-tag', name='Parent', tag=''))
+                self.assertEqual(json.loads(tags.read_text()), {keys['Child']: 'red'})
+                self.assertEqual(server.api({'action': 'list'})['windows'][0]['tag'], '')
+                self.assertEqual(server.option('@slon_owner'), 'test-owner')
+
+    def test_project_hierarchy_uses_group_path_instead_of_appearance_path(self):
+        server.tmux('set-option', '-w', '-t', self.first['id'], '@tabby_group', 'Child')
+        server.tmux('set-option', '-w', '-t', self.first['id'],
+                    '@tabby_appearance_key', '/projects/parent')
+        server.option('@tabby_project_tag_keys', json.dumps({
+            'Parent': '/projects/parent',
+            'Child': '/projects/parent/child',
+        }))
+        row = server.api({'action': 'list'})['windows'][0]
+        self.assertEqual(row['path'], '/projects/parent/child')
+
+    def test_memory_action_targets_the_requested_window_without_taking_control(self):
+        original = subprocess.run
+        calls = []
+
+        def run(args, **kwargs):
+            if len(args) > 1 and args[1].endswith('desktop/memory.py'):
+                calls.append((args, kwargs['env']['TMUX']))
+                return subprocess.CompletedProcess(args, 0, '', '')
+            return original(args, **kwargs)
+
+        with patch.object(server.subprocess, 'run', side_effect=run):
+            for action in ('sleep', 'wake'):
+                server.api(dict(action=action, id=self.first['id']))
+            with self.assertRaises(ValueError):
+                server.api(dict(action='sleep', id='@999999'))
+        self.assertEqual([args[2:] for args, _ in calls],
+                         [['sleep', self.first['id']], ['wake', self.first['id']]])
+        self.assertTrue(all(server.SOCKET in socket for _, socket in calls))
+        self.assertEqual(server.option('@slon_owner'), 'test-owner')
+
+    def test_chat_tags_belong_to_one_window_without_claiming_terminal(self):
+        other = server.tmux('new-window', '-d', '-P', '-F', '#{window_id}',
+                            '-n', self.first['title'], 'bash --noprofile --norc')
+        helper = server.tmux('new-window', '-d', '-P', '-F', '#{window_id}',
+                             '-n', '_tabby_test', 'sleep 120')
+        tag = dict(action='chat-tag', id=self.first['id'], tag='purple')
+        for invalid in (dict(tag, id=helper), dict(tag, tag='other'), dict(tag, tag=None)):
+            with self.assertRaises(ValueError):
+                server.api(invalid)
+        server.api(tag)
+        self.call('rename', name='Renamed')
+        rows = {row['id']: row for row in server.api({'action': 'list'})['windows']}
+        self.assertEqual(rows[self.first['id']]['chatTag'], 'purple')
+        self.assertEqual(rows[other]['chatTag'], '')
+        self.assertEqual(rows[self.first['id']]['tag'], '')
+        server.api(dict(tag, tag=''))
+        server.api(dict(tag, tag=''))
+        row = next(row for row in server.windows() if row['id'] == self.first['id'])
+        self.assertEqual(row['chatTag'], '')
+        self.assertEqual(server.option('@slon_owner'), 'test-owner')
 
     def test_select_hides_sidebar_before_switch(self):
         server.tmux('split-window', '-d', '-t', self.first['id'], 'sleep 120')

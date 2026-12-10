@@ -1,0 +1,84 @@
+--- a/cmd/tabby/internal/daemon/coordinator.go
++++ b/cmd/tabby/internal/daemon/coordinator.go
+@@ -11149,11 +11149,22 @@
+ 
+ // sidebarIsStashed reports whether any stash window exists.
+ func sidebarIsStashed() bool {
++	if nativeSidebarEnabled() {
++		return true
++	}
+ 	has, _ := anyWindowNamedWithPrefix(sidebarStashWindowPrefix)
+ 	return has
+ }
+ 
++func nativeSidebarEnabled() bool {
++	out, _ := tmuxCmd("show-option", "-gqv", "@slon_native_sidebar").Output()
++	return strings.TrimSpace(string(out)) == "1"
++}
++
+ func sidebarManuallyHidden() bool {
++	if nativeSidebarEnabled() {
++		return true
++	}
+ 	out, _ := tmuxCmd("show-option", "-gqv", "@agent_sidebar_hidden").Output()
+ 	return strings.TrimSpace(string(out)) == "1"
+ }
+@@ -20071,6 +20082,58 @@
+ 		}
+ 		return true
+ 
++	case "slon_native_sidebar_on":
++		// Native GTK owns the sidebar. Remove only renderer panes: content
++		// panes, windows and their agents are left untouched. The tmux option
++		// survives a daemon restart and prevents the watchdog respawning them.
++		_ = setTmuxGlobalOption("@slon_native_sidebar", "1")
++		c.sidebarHidden = true
++		c.ForgetAllWindowLayouts()
++		out, err := tmuxCmd(sessionScopedListPanesArgs("#{window_id}|#{pane_id}|#{pane_current_command}|#{pane_start_command}")...).Output()
++		if err == nil {
++			type paneRecord struct {
++				id, win string
++				sidebar bool
++			}
++			var records []paneRecord
++			content := map[string]bool{}
++			for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
++				p := strings.SplitN(line, "|", 4)
++				if len(p) != 4 {
++					continue
++				}
++				side := isSidebarPaneCommand(p[2], p[3])
++				records = append(records, paneRecord{p[1], p[0], side})
++				if !side && !paneIsSystemPane(p[2], p[3]) {
++					content[p[0]] = true
++				}
++			}
++			for _, p := range records {
++				if p.sidebar && content[p.win] {
++					_ = tmuxCmd("kill-pane", "-t", p.id).Run()
++				}
++			}
++			// Earlier hidden sidebars live in the limbo session. Limit cleanup
++			// to stash names belonging to windows of this session.
++			stashes, _ := tmuxCmd("list-windows", "-a", "-F", "#{window_id}|#{window_name}").Output()
++			for _, line := range strings.Split(strings.TrimSpace(string(stashes)), "\n") {
++				p := strings.SplitN(line, "|", 2)
++				if len(p) == 2 && strings.HasPrefix(p[1], sidebarStashWindowPrefix) && content[originalWindowIDFromStash(p[1])] {
++					_ = tmuxCmd("kill-window", "-t", p[0]).Run()
++				}
++			}
++		}
++		focusContentPaneInActiveWindow()
++		return false
++
++	case "slon_native_sidebar_off":
++		_ = setTmuxGlobalOption("@slon_native_sidebar", "0")
++		_ = setTmuxGlobalOption("@agent_sidebar_hidden", "0")
++		c.sidebarHidden = false
++		c.ForgetAllWindowLayouts()
++		// The normal renderer watchdog will recreate missing sidebars.
++		return true
++
+ 	case "toggle_collapse_sidebar", "collapse_sidebar", "expand_sidebar":
+ 		// Legacy action names from the old 1-col collapse feature. They now
+ 		// toggle sidebar visibility via break-pane stash / join-pane restore,

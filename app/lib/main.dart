@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
@@ -14,6 +15,15 @@ import 'terminal_links.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
+const tagColors = <String, (String, Color)>{
+  'red': ('Красный', Color(0xffff453a)),
+  'orange': ('Оранжевый', Color(0xffff9f0a)),
+  'yellow': ('Жёлтый', Color(0xffffd60a)),
+  'green': ('Зелёный', Color(0xff32d74b)),
+  'blue': ('Синий', Color(0xff0a84ff)),
+  'purple': ('Фиолетовый', Color(0xffbf5af2)),
+  'gray': ('Серый', Color(0xff98989d)),
+};
 
 void main() => runApp(const SlonApp());
 
@@ -61,6 +71,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final terminalView = GlobalKey<TerminalViewState>();
   final terminalFocus = FocusNode();
   final terminalScroll = ScrollController();
+  final activeDrawerRow = GlobalKey();
+  bool historyNavigating = false;
   PointerDownEvent? terminalTouch;
   TerminalIme? terminalIme;
   final composer = TextEditingController(), search = TextEditingController();
@@ -119,7 +131,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       terminalIme = TerminalIme(
         terminal: connection.terminal,
         onComposing: (text) {
@@ -145,13 +157,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (mounted) notice(message);
     }
 
-    voice = Platform.isAndroid
+    voice = (Platform.isAndroid || Platform.isIOS)
         ? RecordedDictation(
             composer,
             transcribe: connection.transcribe,
             onComplete: insertDictation,
             onMessage: showVoiceMessage,
             persistDraft: () => lastDraftWrite,
+            canTranscribe: () => connection.controlling,
           )
         : VoiceDictation(
             composer,
@@ -212,13 +225,44 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void changed() {
-    if (!connection.controlling && voice.busy) voice.cancel();
     if (!connection.controlling) {
       terminalIme?.close();
       quickModifiers.clear();
     }
     syncConnectionService();
     if (mounted) setState(() {});
+  }
+
+  Future<void> navigateHistory(int direction) async {
+    if (!connection.canNavigateHistory(direction) || historyNavigating) return;
+    setState(() => historyNavigating = true);
+    terminalIme?.flush();
+    clearModifiers();
+    if (voice.busy) voice.cancel();
+    try {
+      await connection.act(direction < 0 ? 'history-back' : 'history-forward');
+    } catch (error) {
+      if (mounted) notice('$error');
+    } finally {
+      historyNavigating = false;
+      if (mounted) setState(() {});
+    }
+  }
+
+  void drawerChanged(bool opened) {
+    if (!opened) return;
+    final group = connection.current?['group'] as String?;
+    if (group != null) setState(() => collapsed.remove(group));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final rowContext = activeDrawerRow.currentContext;
+      if (mounted && rowContext != null) {
+        Scrollable.ensureVisible(
+          rowContext,
+          alignment: .5,
+          duration: const Duration(milliseconds: 200),
+        );
+      }
+    });
   }
 
   Future<void> syncConnectionService() async {
@@ -244,14 +288,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     terminalIme?.close();
   }
 
-  void openTerminalKeyboard() {
+  void openTerminalKeyboard({bool preferEnglish = false}) {
     if (!connection.controlling) return;
     final ime = terminalIme;
     if (ime == null) {
       terminalView.currentState?.requestKeyboard();
     } else {
       terminalFocus.requestFocus();
-      ime.show();
+      ime.show(preferEnglish: preferEnglish);
     }
   }
 
@@ -353,7 +397,19 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   Future<void> edit(Map<String, dynamic> row, String action) async {
-    if (action == 'rename') {
+    if (action == 'memory') {
+      try {
+        await connection.setSleeping(row['id'], row['sleeping'] != true);
+      } catch (error) {
+        if (mounted) notice('Не удалось изменить состояние вкладки. $error');
+      }
+    } else if (action == 'tag') {
+      await chooseTag(
+        row['title'],
+        row['chatTag'] as String? ?? '',
+        (tag) => connection.setChatTag(row['id'], tag),
+      );
+    } else if (action == 'rename') {
       final input = TextEditingController(text: row['title']);
       final result = await showDialog<String>(
         context: context,
@@ -409,6 +465,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     onSelected: (v) => edit(row, v),
     itemBuilder: (_) => [
       PopupMenuItem(enabled: false, child: Text(row['title'], maxLines: 2)),
+      PopupMenuItem(
+        value: 'memory',
+        child: Text(
+          row['sleeping'] == true ? 'Вернуть в память' : 'Выгрузить из памяти',
+        ),
+      ),
+      const PopupMenuItem(value: 'tag', child: Text('Цвет метки')),
       const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
       const PopupMenuItem(value: 'close', child: Text('Закрыть вкладку')),
     ],
@@ -430,6 +493,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               ),
             ),
             ListTile(
+              leading: const Icon(Icons.memory),
+              title: Text(
+                row['sleeping'] == true
+                    ? 'Вернуть в память'
+                    : 'Выгрузить из памяти',
+              ),
+              enabled: connection.connected,
+              onTap: () => Navigator.pop(ctx, 'memory'),
+            ),
+            ListTile(
+              leading: const Icon(Icons.circle_outlined),
+              title: const Text('Цвет метки'),
+              enabled: connection.connected,
+              onTap: () => Navigator.pop(ctx, 'tag'),
+            ),
+            ListTile(
               leading: const Icon(Icons.edit_outlined),
               title: const Text('Переименовать'),
               onTap: () => Navigator.pop(ctx, 'rename'),
@@ -446,6 +525,40 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (action != null && mounted) await edit(row, action);
   }
 
+  Future<void> chooseTag(
+    String title,
+    String currentTag,
+    Future<void> Function(String) setTag,
+  ) async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+        children: [
+          for (final id in [...tagColors.keys, ''])
+            ListTile(
+              dense: true,
+              minTileHeight: 40,
+              leading: Icon(
+                id.isEmpty ? Icons.circle_outlined : Icons.circle,
+                color: tagColors[id]?.$2,
+                size: 12,
+              ),
+              title: Text(tagColors[id]?.$1 ?? 'Без метки'),
+              trailing: id == currentTag ? const Icon(Icons.check) : null,
+              onTap: () => Navigator.pop(context, id),
+            ),
+        ],
+      ),
+    );
+    if (!mounted || selected == null || selected == currentTag) return;
+    try {
+      await setTag(selected);
+    } catch (error) {
+      if (mounted) notice('Не удалось изменить метку. $error');
+    }
+  }
+
   Widget drawerProject(
     String group,
     List<Map<String, dynamic>> rows,
@@ -454,6 +567,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final active = rows.any((row) => row['active'] == true);
     final expanded = !collapsed.contains(group);
     final path = '${rows.first['path']}';
+    final tagId = rows.first['tag'] as String? ?? '';
+    final tag = tagColors[tagId];
+    final canTag = connection.connected && rows.first['canTag'] == true;
     final depth = groups.entries
         .where(
           (entry) =>
@@ -487,15 +603,30 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   color: headerColor,
                   size: 17,
                 ),
-                title: Text(
-                  group,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: headerColor,
-                    fontWeight: FontWeight.w700,
-                  ),
+                title: Row(
+                  children: [
+                    if (tag != null) ...[
+                      Icon(
+                        Icons.circle,
+                        color: tag.$2,
+                        size: 9,
+                        semanticLabel: tag.$1,
+                      ),
+                      const SizedBox(width: 6),
+                    ],
+                    Flexible(
+                      child: Text(
+                        group,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: headerColor,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -518,6 +649,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 onTap: () => setState(() {
                   if (!collapsed.remove(group)) collapsed.add(group);
                 }),
+                onLongPress: canTag
+                    ? () => chooseTag(
+                        group,
+                        tagId,
+                        (tag) => connection.setProjectTag(group, tag),
+                      )
+                    : null,
               ),
             ),
           ),
@@ -530,52 +668,66 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  Widget drawerSession(Map<String, dynamic> row, double indent) => Padding(
-    padding: EdgeInsetsDirectional.fromSTEB(48 + indent, 0, 8, 2),
-    child: Material(
-      color: row['active'] == true
-          ? green.withValues(alpha: .18)
-          : Colors.transparent,
-      borderRadius: BorderRadius.circular(7),
-      child: ListTile(
-        dense: true,
-        minTileHeight: 36,
-        minVerticalPadding: 1,
-        contentPadding: const EdgeInsets.symmetric(horizontal: 10),
-        title: Text(
-          row['title'],
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontSize: 14,
-            color: row['active'] == true
-                ? green
-                : Colors.white.withValues(
-                    alpha: row['sleeping'] == true ? .4 : .85,
-                  ),
+  Widget drawerSession(Map<String, dynamic> row, double indent) {
+    final tag = tagColors[row['chatTag']];
+    return Padding(
+      key: row['active'] == true ? activeDrawerRow : null,
+      padding: EdgeInsetsDirectional.fromSTEB(48 + indent, 0, 8, 2),
+      child: Material(
+        color: row['active'] == true
+            ? green.withValues(alpha: .18)
+            : Colors.transparent,
+        borderRadius: BorderRadius.circular(7),
+        child: ListTile(
+          dense: true,
+          minTileHeight: 36,
+          minVerticalPadding: 1,
+          contentPadding: const EdgeInsets.symmetric(horizontal: 10),
+          minLeadingWidth: 9,
+          horizontalTitleGap: 6,
+          leading: tag == null
+              ? null
+              : Icon(
+                  Icons.circle,
+                  color: tag.$2,
+                  size: 9,
+                  semanticLabel: tag.$1,
+                ),
+          title: Text(
+            row['title'],
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              fontSize: 14,
+              color: row['active'] == true
+                  ? green
+                  : Colors.white.withValues(
+                      alpha: row['sleeping'] == true ? .4 : .85,
+                    ),
+            ),
           ),
-        ),
-        trailing: row['bell'] == true
-            ? const Icon(
-                Icons.notifications_active,
-                semanticLabel: 'Требует внимания',
-                color: Color(0xffebc46b),
-                size: 16,
-              )
-            : null,
-        onLongPress: () => contextMenu(row),
-        onTap: connection.connected
-            ? () async {
-                await act('select', id: row['id']);
-                if (mounted) {
-                  scaffold.currentState?.closeDrawer();
-                  FocusScope.of(context).unfocus();
+          trailing: row['bell'] == true
+              ? const Icon(
+                  Icons.notifications_active,
+                  semanticLabel: 'Требует внимания',
+                  color: Color(0xffebc46b),
+                  size: 16,
+                )
+              : null,
+          onLongPress: () => contextMenu(row),
+          onTap: connection.connected
+              ? () async {
+                  await act('select', id: row['id']);
+                  if (mounted) {
+                    scaffold.currentState?.closeDrawer();
+                    FocusScope.of(context).unfocus();
+                  }
                 }
-              }
-            : null,
+              : null,
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   Widget drawer() {
     final groups = <String, List<Map<String, dynamic>>>{};
@@ -643,23 +795,26 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             ),
             const SizedBox(height: 6),
             Expanded(
-              child: ListView(
-                children: [
-                  for (final group in names)
-                    if (groups[group]!.any(
-                      (r) =>
-                          '${r['title']} $group'.toLowerCase().contains(query),
-                    ))
-                      drawerProject(group, groups[group]!, groups),
-                  if (groups.isEmpty)
-                    const Padding(
-                      padding: EdgeInsets.all(24),
-                      child: Text(
-                        'Подключись к ноутбуку, чтобы увидеть свои сессии.',
-                        style: TextStyle(color: Colors.white54),
+              child: SingleChildScrollView(
+                child: Column(
+                  children: [
+                    for (final group in names)
+                      if (groups[group]!.any(
+                        (r) => '${r['title']} $group'.toLowerCase().contains(
+                          query,
+                        ),
+                      ))
+                        drawerProject(group, groups[group]!, groups),
+                    if (groups.isEmpty)
+                      const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text(
+                          'Подключись к ноутбуку, чтобы увидеть свои сессии.',
+                          style: TextStyle(color: Colors.white54),
+                        ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               ),
             ),
             const Divider(height: 1),
@@ -730,7 +885,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   Future<void> toggleDictation() async {
     await draftRestored;
-    if (mounted && connection.controlling && !insertingDictation) {
+    if (mounted &&
+        (connection.controlling || voice.recording) &&
+        !insertingDictation) {
       await voice.toggle();
     }
   }
@@ -770,9 +927,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   void quickKey(TerminalKey key, {Set<QuickModifier> extra = const {}}) {
+    final modifiers = {...quickModifiers, ...extra};
+    final direction = historyKeyDirection(key, modifiers);
+    if (direction != null) {
+      clearModifiers();
+      unawaited(navigateHistory(direction));
+      return;
+    }
     if (!connection.controlling) return;
     terminalIme?.flush();
-    final modifiers = {...quickModifiers, ...extra};
     clearModifiers();
     final sequence = modifiedKeySequence(key, modifiers);
     if (sequence != null) {
@@ -829,14 +992,39 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     LogicalKeyboardKey.pageDown: TerminalKey.pageDown,
   };
 
+  int? historyKeyDirection(TerminalKey? key, Set<QuickModifier> modifiers) {
+    if (modifiers.length != 1 || !modifiers.contains(QuickModifier.alt)) {
+      return null;
+    }
+    return switch (key) {
+      TerminalKey.arrowLeft => -1,
+      TerminalKey.arrowRight => 1,
+      _ => null,
+    };
+  }
+
   KeyEventResult terminalKeyEvent(FocusNode node, KeyEvent event) {
     if (terminalIme?.isComposing == true) {
       return KeyEventResult.skipRemainingHandlers;
     }
-    if (event is! KeyDownEvent || !connection.controlling) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
+    final extra = {
+      if (keyboard.isControlPressed) QuickModifier.ctrl,
+      if (keyboard.isAltPressed) QuickModifier.alt,
+      if (keyboard.isShiftPressed) QuickModifier.shift,
+    };
+    final key = _hardwareKeys[event.logicalKey];
+    if (!keyboard.isMetaPressed &&
+        historyKeyDirection(key, {...quickModifiers, ...extra}) != null) {
+      if (event is KeyDownEvent) quickKey(key!, extra: extra);
+      return KeyEventResult.handled;
+    }
+    if (event is! KeyDownEvent || !connection.controlling) {
+      return KeyEventResult.ignored;
+    }
     if (keyboard.isControlPressed &&
         event.logicalKey == LogicalKeyboardKey.keyV) {
       clearModifiers();
@@ -844,12 +1032,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       return KeyEventResult.handled;
     }
     if (quickModifiers.isEmpty) return KeyEventResult.ignored;
-    final extra = {
-      if (keyboard.isControlPressed) QuickModifier.ctrl,
-      if (keyboard.isAltPressed) QuickModifier.alt,
-      if (keyboard.isShiftPressed) QuickModifier.shift,
-    };
-    final key = _hardwareKeys[event.logicalKey];
     if (key != null) {
       quickKey(key, extra: extra);
       return KeyEventResult.handled;
@@ -909,8 +1091,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  VoidCallback? get submitTerminal =>
-      voice.busy || insertingDictation ? null : () => quickKey(TerminalKey.enter);
+  VoidCallback? get submitTerminal => voice.busy || insertingDictation
+      ? null
+      : () => quickKey(TerminalKey.enter);
 
   Widget terminalControls(String? tabId) => Column(
     mainAxisSize: MainAxisSize.min,
@@ -920,7 +1103,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         onModifier: toggleModifier,
         onKey: quickKey,
         onEnter: submitTerminal,
-        onText: quickText,
+        onText: (text) {
+          final preferEnglish = quickModifiers.isEmpty;
+          quickText(text);
+          if (text == '/') openTerminalKeyboard(preferEnglish: preferEnglish);
+        },
         onControl: (text) => quickText(text, control: true),
         onCommand: (command) {
           if (!connection.controlling || connection.current?['id'] != tabId) {
@@ -929,6 +1116,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           terminalIme?.flush();
           clearModifiers();
           connection.terminal.paste(command);
+          openTerminalKeyboard();
         },
         onFontSize: (delta) =>
             setState(() => fontSize = (fontSize + delta).clamp(8, 22)),
@@ -954,16 +1142,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  voice.recognizing
-                      ? 'Распознаю последние слова…'
-                      : voice.busy
-                      ? 'Слушаю…'
-                      : voice.hasPendingAudio
-                      ? 'Запись сохранена'
-                      : 'Сохранённая диктовка',
-                  style: const TextStyle(color: Colors.white60),
-                ),
+                if (!voice.recognizing)
+                  Text(
+                    voice.busy
+                        ? 'Слушаю…'
+                        : voice.hasPendingAudio
+                        ? 'Запись сохранена'
+                        : 'Сохранённая диктовка',
+                    style: const TextStyle(color: Colors.white60),
+                  ),
                 if (composer.text.isNotEmpty)
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 85),
@@ -992,8 +1179,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           children: [
             IconButton(
               tooltip: 'Открыть клавиатуру',
-              onPressed: openTerminalKeyboard,
-              icon: const Icon(Icons.keyboard),
+              onPressed: MediaQuery.viewInsetsOf(context).bottom > 0
+                  ? closeTerminalKeyboard
+                  : openTerminalKeyboard,
+              icon: Icon(
+                MediaQuery.viewInsetsOf(context).bottom > 0
+                    ? Icons.keyboard_hide
+                    : Icons.keyboard,
+              ),
             ),
             IconButton(
               tooltip: 'Прикрепить изображение',
@@ -1052,6 +1245,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final active = connection.current;
+    final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     if (terminalIme?.isComposing == true) {
       // TerminalView resets its composition overlay when it rebuilds.
       WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -1061,9 +1255,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         }
       });
     }
-    return Scaffold(
+    final workspace = Scaffold(
       key: scaffold,
       drawer: drawer(),
+      onDrawerChanged: drawerChanged,
       resizeToAvoidBottomInset: true,
       appBar: AppBar(
         title: Column(
@@ -1083,6 +1278,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           ],
         ),
         actions: [
+          if (connection.connected) ...[
+            IconButton(
+              tooltip: 'Назад по сессиям',
+              onPressed: !historyNavigating && connection.canNavigateHistory(-1)
+                  ? () => navigateHistory(-1)
+                  : null,
+              icon: const Icon(Icons.arrow_back),
+            ),
+            IconButton(
+              tooltip: 'Вперёд по сессиям',
+              onPressed: !historyNavigating && connection.canNavigateHistory(1)
+                  ? () => navigateHistory(1)
+                  : null,
+              icon: const Icon(Icons.arrow_forward),
+            ),
+          ],
           if (connection.connected)
             IconButton(
               tooltip: 'Новая вкладка',
@@ -1153,10 +1364,43 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     child: terminalControls(active?['id'] as String?),
                   ),
                 ),
+              if (!connection.controlling &&
+                  (voice.busy || voice.hasPendingAudio))
+                Padding(
+                  padding: const EdgeInsets.all(12),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          voice.recording
+                              ? 'Запись продолжается без соединения'
+                              : voice.hasPendingAudio
+                              ? 'Запись сохранена. Подключись и нажми кнопку диктовки для распознавания.'
+                              : 'Обработка записи…',
+                        ),
+                      ),
+                      if (voice.recording)
+                        IconButton.filledTonal(
+                          tooltip: 'Остановить диктовку',
+                          onPressed: toggleDictation,
+                          icon: const Icon(Icons.stop_rounded),
+                        ),
+                    ],
+                  ),
+                ),
             ],
           ),
         ),
       ),
+    );
+    return PopScope<void>(
+      canPop: !keyboardVisible,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop || !keyboardVisible) return;
+        closeTerminalKeyboard();
+        FocusManager.instance.primaryFocus?.unfocus();
+      },
+      child: workspace,
     );
   }
 }
