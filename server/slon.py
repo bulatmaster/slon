@@ -178,6 +178,8 @@ def desktop():
         claim_desktop(token)
         if native:
             option('@slon_native_tty', tty)
+            # Prevent daemon startup from racing the native cleanup request.
+            tmux('set-option', '-g', '@slon_native_sidebar', '1')
         child = None
         with control_lock():
             if option('@slon_owner') == token:

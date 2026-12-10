@@ -18,7 +18,7 @@ import gi
 gi.require_version('Gtk', '3.0')
 gi.require_version('Gdk', '3.0')
 gi.require_version('Vte', '2.91')
-from gi.repository import Gdk, GLib, Gtk, Pango, Vte
+from gi.repository import Gdk, Gio, GLib, Gtk, Pango, Vte
 
 import native_model as model
 
@@ -39,7 +39,16 @@ window { background: #232629; color: #dddddd; }
 #sidebar-divider { background: transparent; }
 #sidebar-divider.hover { border-right: 2px solid #ffffff; }
 .toolbar { padding: 4px 7px; border-bottom: 1px solid #444b46; }
-.toolbar button { min-width: 24px; min-height: 26px; padding: 1px 3px; border-radius: 5px; }
+.sidebar-button {
+    min-width: 24px; min-height: 26px; padding: 1px 3px; border-radius: 5px;
+    background-image: none; background-color: transparent; color: #e4e8e3;
+    border: 1px solid transparent; box-shadow: none; text-shadow: none;
+    -gtk-icon-shadow: none;
+}
+.sidebar-button:hover { background-color: #46534b; }
+.sidebar-button:active { background-color: #526159; }
+.sidebar-button:disabled { color: #78827b; }
+.sidebar-button:focus { border-color: #8fbd89; }
 .row { border-radius: 5px; margin: 1px 4px; padding: 3px 7px; }
 .group { background: #2f3732; color: #cbd4ca; font-weight: bold; }
 .group-active { background: #39453d; color: #e4f2e2; font-weight: bold; }
@@ -48,7 +57,7 @@ window { background: #232629; color: #dddddd; }
 .tab-sleeping { color: #929b93; }
 .row.hover { background: #46534b; }
 .tab-active.hover { background: #a4cda0; }
-.number-badge { background: #526159; color: #edf2ed; border-radius: 5px; }
+.number-badge { background: #526159; color: #edf2ed; border-radius: 5px; font-size: 80%; font-weight: normal; }
 .tab-active .number-badge { background: #668b67; color: #ffffff; }
 '''
 
@@ -71,11 +80,13 @@ def file_drop_texts(uris):
 
 class Window(Gtk.Window):
     def __init__(self):
-        super().__init__(title='SLON')
+        super().__init__(title='Слон')
+        # Match the custom dark content with dark native menus and decorations.
+        self.get_settings().set_property('gtk-application-prefer-dark-theme', True)
         self.closed = False
         self.refresh_timer = None
         self.set_default_size(1400, 850)
-        icon = HOME / 'Projects/_environment/slon/assets/icon.png'
+        icon = ROOT.parent / 'assets/icon.png'
         if icon.exists():
             self.set_icon_from_file(str(icon))
         self.connect('destroy', self.on_destroy)
@@ -99,7 +110,7 @@ class Window(Gtk.Window):
         self.selections = queue.Queue()
         threading.Thread(target=self.selection_worker, daemon=True).start()
         self.terminal = Vte.Terminal()
-        self.terminal.set_font(Pango.FontDescription('Hack 12'))
+        self.terminal.set_font(self.terminal_font())
         fg, bg = Gdk.RGBA(), Gdk.RGBA()
         fg.parse('#eff0f1'); bg.parse('#232629')
         self.terminal.set_colors(fg, bg, [])
@@ -210,8 +221,23 @@ class Window(Gtk.Window):
             self.show_error(str(error))
             self.close()
 
+    def terminal_font(self):
+        # A missing named font can resolve to a proportional face in VTE.
+        families = {family.get_name() for family in self.terminal.get_pango_context().list_families()}
+        if 'Hack' in families:
+            return Pango.FontDescription('Hack 12')
+        source = Gio.SettingsSchemaSource.get_default()
+        schema = source.lookup('org.gnome.desktop.interface', True) if source else None
+        if schema and schema.has_key('monospace-font-name'):
+            settings = Gio.Settings.new_full(schema, None, None)
+            font = Pango.FontDescription(settings.get_string('monospace-font-name'))
+            if font.get_family() in families:
+                return font
+        return Pango.FontDescription('monospace 12')
+
     def toolbar_button(self, icon, tooltip, action):
         button = Gtk.Button.new_from_icon_name(icon, Gtk.IconSize.MENU)
+        button.get_style_context().add_class('sidebar-button')
         button.set_tooltip_text(tooltip)
         button.set_focus_on_click(False)
         button.connect('clicked', lambda *_: self.claim_then(action))
@@ -277,7 +303,8 @@ class Window(Gtk.Window):
         dialog.destroy()
 
     def update_title(self, terminal):
-        self.set_title(terminal.get_window_title() or 'SLON')
+        title = terminal.get_window_title()
+        self.set_title(f'Слон — {title}' if title else 'Слон')
 
     def on_file_drop(self, _widget, context, _x, _y, selection, _info, timestamp):
         texts = file_drop_texts(selection.get_uris() or [])
@@ -364,7 +391,6 @@ class Window(Gtk.Window):
         label = Gtk.Label(label=str(number))
         label.set_size_request(22, -1)
         label.set_valign(Gtk.Align.START)
-        label.override_font(Pango.FontDescription('Roboto Medium 9'))
         label.get_style_context().add_class('number-badge')
         return label
 
@@ -376,7 +402,6 @@ class Window(Gtk.Window):
         label.set_ellipsize(Pango.EllipsizeMode.END)
         label.set_max_width_chars(45)
         label.set_hexpand(True)
-        label.override_font(Pango.FontDescription('Roboto Bold 12' if bold else 'Roboto 12'))
         return label
 
     def group_row(self, group, number, active):
@@ -420,7 +445,6 @@ class Window(Gtk.Window):
             line.pack_start(spacer, False, False, 0)
         prefix_label = Gtk.Label(label=marker, xalign=0)
         prefix_label.set_valign(Gtk.Align.START)
-        prefix_label.override_font(Pango.FontDescription('Roboto 12'))
         if item['tag'] in COLORS:
             prefix_label.set_markup(GLib.markup_escape_text(marker) +
                                     f'<span foreground="{COLORS[item["tag"]]}">●</span> ')
@@ -867,9 +891,8 @@ class Window(Gtk.Window):
 
 
 if __name__ == '__main__':
-    # Keep the existing pinned desktop launcher and icon associated with the
-    # new window on both Wayland and X11.
-    GLib.set_prgname('Alacritty')
-    Gdk.set_program_class('Alacritty')
+    GLib.set_prgname('slon')
+    GLib.set_application_name('Слон')
+    Gdk.set_program_class('slon')
     Window()
     Gtk.main()

@@ -1,0 +1,8 @@
+table inet slon_lan {
+    chain input {
+        type filter hook input priority -10; policy accept;
+        iifname "lo" tcp dport 2222 accept
+        tcp dport 2222 ip saddr != { 192.168.0.102, 192.168.0.104 } drop
+        meta nfproto ipv6 tcp dport 2222 drop
+    }
+}

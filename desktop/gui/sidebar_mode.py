@@ -32,12 +32,15 @@ def request(enabled):
                'payload': {'type': 'action', 'resolved_action':
                            'slon_native_sidebar_on' if enabled else 'slon_native_sidebar_off'}}
     end = time.monotonic() + 8
+    last_sent = 0.0
+    clean_since = None
     while True:
         try:
             with socket.socket(socket.AF_UNIX) as conn:
                 conn.settimeout(2)
                 conn.connect(str(path))
                 conn.sendall((json.dumps(message) + '\n').encode())
+            last_sent = time.monotonic()
             break
         except OSError:
             if time.monotonic() >= end:
@@ -45,7 +48,25 @@ def request(enabled):
             time.sleep(.1)
     while time.monotonic() < end:
         if tmux('show-options', '-gqv', '@slon_native_sidebar') == ('1' if enabled else '0'):
-            return
+            if not enabled:
+                return
+            # The daemon sets the flag before deleting panes. Its initial
+            # renderer spawn can also finish after the first cleanup request.
+            panes = tmux('list-panes', '-s', '-t', '=' + SESSION,
+                         '-F', '#{pane_start_command}')
+            if 'render sidebar' not in panes and 'sidebar-renderer' not in panes:
+                if clean_since is None:
+                    clean_since = time.monotonic()
+                if time.monotonic() - clean_since >= .5:
+                    return
+            else:
+                clean_since = None
+                if time.monotonic() - last_sent >= .5:
+                    with socket.socket(socket.AF_UNIX) as conn:
+                        conn.settimeout(2)
+                        conn.connect(str(path))
+                        conn.sendall((json.dumps(message) + '\n').encode())
+                    last_sent = time.monotonic()
         time.sleep(.1)
     raise RuntimeError('Tabby did not acknowledge the native sidebar mode')
 

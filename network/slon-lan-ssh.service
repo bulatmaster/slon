@@ -1,0 +1,17 @@
+[Unit]
+Description=SLON restricted SSH endpoint for phones and relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=-/usr/bin/nft delete table inet slon_lan
+ExecStartPre=/usr/bin/nft -f /etc/ssh/slon-lan.nft
+ExecStartPre=/usr/bin/sshd -t -f /etc/ssh/sshd_config_slon
+ExecStart=/usr/bin/sshd -D -e -f /etc/ssh/sshd_config_slon
+ExecStopPost=-/usr/bin/nft delete table inet slon_lan
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

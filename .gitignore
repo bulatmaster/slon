@@ -13,5 +13,10 @@ node_modules/
 *.session-journal
 *.pem
 *.key
+**/.ssh/
+**/ssh_host_*_key
+**/id_ed25519
+**/slon_phone_ed25519
+**/profile.json
 app/ios/.bsp/
 app/ios/xtool/.xtool-tmp/

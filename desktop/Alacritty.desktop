@@ -6,7 +6,7 @@ Icon=/home/bulat/Projects/_environment/slon/assets/icon.png
 Terminal=false
 Categories=System;TerminalEmulator;
 
-Name=SLON
+Name=Слон
 GenericName=Terminal
 Comment=Терминалы агентов с графической панелью проектов
 StartupNotify=true

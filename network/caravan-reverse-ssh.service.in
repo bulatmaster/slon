@@ -1,0 +1,16 @@
+[Unit]
+Description=SLON reverse SSH tunnel to Caravan
+After=network-online.target slon-lan-ssh.service
+Wants=network-online.target slon-lan-ssh.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User={user}
+Environment=HOME={home}
+ExecStart=/usr/bin/ssh -F {home}/.ssh/config -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=3 -R 127.0.0.1:22058:127.0.0.1:2222 caravan
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

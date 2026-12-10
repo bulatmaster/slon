@@ -68,6 +68,10 @@ Launcher Alacritty и `~/terminal-tabs.sh` остаются открытыми �
 
 ## Сеть и ключи
 
+Восстановление после переустановки: [network/README.md](network/README.md).
+Службы LAN и обратного туннеля устанавливаются из репозитория командой
+`sudo python3 network/install.py`; ключ ноутбука сохраняется внутри `~/.ssh/slon`.
+
 Если локальный адрес недоступен: телефон → SSH `slon-relay@caravan` → `127.0.0.1:22058` → обратный SSH-туннель → SSH ноутбука.
 Работает через существующую `caravan-reverse-ssh.service`. Порт 22058 не публикуется в Интернет.
 Оба SSH-хоста проверяются по SHA256-отпечаткам, полученным по доверенному каналу.
@@ -89,7 +93,7 @@ SLON сначала пробует `192.168.0.100:2222` (TCP до 1,5 с, SSH-а
 `192.168.0.104` под пользователем `bulat`, только
 ключ SLON, с принудительным helper и без shell/forwarding. nftables блокирует
 остальные источники. Обычный sshd:22 остаётся на loopback. Установка: `sudo slon/install-lan.sh`.
-Файл authorized_keys не включается в снимок машины; ключ берётся из ~/keys при установке.
+Публичный ключ телефона берётся из сохранённого `~/.ssh/authorized_keys`.
 
 На Caravan `85-slon-tunnel-keepalive.conf` освобождает зависшие root SSH-соединения
 (ClientAliveInterval=15, ClientAliveCountMax=3). Исходник в slon/network.

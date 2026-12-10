@@ -1,6 +1,6 @@
 [Desktop Entry]
 Type=Application
-Name=SLON
+Name=Слон
 Comment=Терминалы агентов с графической панелью проектов
 Exec=/usr/bin/python3 /home/bulat/Projects/_environment/slon/desktop/gui/native.py
 Icon=/home/bulat/Projects/_environment/slon/assets/icon.png
