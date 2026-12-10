@@ -18,7 +18,6 @@ import sys
 import tempfile
 import threading
 import time
-from urllib.request import Request, urlopen
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import visit_history as history
@@ -469,51 +468,38 @@ def paste_upload(request, stream):
     return dict(ok=True)
 
 
-def _recognize_gigaam(audio):
-    token = subprocess.run(
-        [str(Path.home() / '.local/bin/vw'), 'get',
-         'ASR API (asr.turbodesk.ru) — токен', '--stdout'],
-        capture_output=True, text=True, check=True, timeout=10
-    ).stdout.strip()
-    if not token:
-        raise ValueError('Пустой токен GigaAM')
-    call = Request('https://asr.turbodesk.ru/v1/transcribe', data=audio, headers={
-        'Authorization': 'Bearer ' + token,
-        'Content-Type': 'audio/mp4',
-    })
-    with urlopen(call, timeout=20) as response:
-        payload = json.load(response)
-    if not isinstance(payload, dict):
-        raise ValueError('Некорректный ответ GigaAM')
-    return payload.get('text', '')
-
-
-def _recognize_groq(audio):
-    # The same private key and model as the desktop dictate utility.
-    token = (Path.home() / '.config/dictate/groq.key').read_text().strip()
-    if not token:
-        raise ValueError('Пустой ключ Groq')
-    # Groq limits uploads to 25 MB; keep the recording on the phone on failure.
-    if len(audio) > 25_000_000:
-        raise ValueError('Запись слишком большая для резервного распознавания')
-    boundary = 'slon-' + uuid.uuid4().hex
-    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="model"\r\n\r\n'
-            'whisper-large-v3-turbo\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="language"\r\n\r\nru\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="prompt"\r\n\r\n'
-            'Привет! Как дела? Хорошо, спасибо.\r\n'
-            f'--{boundary}\r\nContent-Disposition: form-data; name="file"; '
-            'filename="recording.m4a"\r\nContent-Type: audio/mp4\r\n\r\n').encode() + audio + (
-            f'\r\n--{boundary}--\r\n').encode()
-    call = Request('https://api.groq.com/openai/v1/audio/transcriptions', data=body,
-                   headers={'Authorization': 'Bearer ' + token,
-                            'Content-Type': 'multipart/form-data; boundary=' + boundary,
-                            'User-Agent': 'curl/8.23.0'})
-    with urlopen(call, timeout=55) as response:
-        payload = json.load(response)
-    if not isinstance(payload, dict):
-        raise ValueError('Некорректный ответ Groq')
-    return payload.get('text', '')
+def _recognize_dictate(audio):
+    """Use exactly the desktop recognizer, without hotkeys or clipboard effects."""
+    executable = Path.home() / '.local/bin/dictate'
+    if not executable.is_file():
+        raise RuntimeError('На ноутбуке не установлена диктовалка dictate')
+    with tempfile.TemporaryDirectory(prefix='slon-speech-') as directory:
+        recording = Path(directory) / 'recording.m4a'
+        recording.write_bytes(audio)
+        process = subprocess.Popen(
+            [str(executable), 'transcribe', str(recording)],
+            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, start_new_session=True,
+            env=dict(os.environ, TMPDIR=directory),
+        )
+        try:
+            output, errors = process.communicate(timeout=95)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(
+                'Распознавание заняло больше 95 секунд. '
+                'Попробуй запись короче или настрой облако на ноутбуке'
+            ) from error
+        finally:
+            # Also runs when the SSH upload deadline fires. Kill the complete
+            # job, including curl/ffmpeg/whisper, without touching desktop jobs.
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
+        if process.returncode:
+            # The recognizer prints safe, actionable messages, never credentials.
+            detail = errors.strip().splitlines()[-1] if errors.strip() else ''
+            raise RuntimeError(detail or 'Диктовалка ноутбука не распознала запись')
+        return output
 
 
 def transcribe_upload(request, stream):
@@ -524,13 +510,7 @@ def transcribe_upload(request, stream):
     audio = stream.read(size)
     if len(audio) != size or audio[4:8] != b'ftyp':
         raise ValueError('Получена неполная или повреждённая запись')
-    try:
-        transcript = _recognize_gigaam(audio)
-    except (OSError, subprocess.SubprocessError, ValueError):
-        try:
-            transcript = _recognize_groq(audio)
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
-            raise RuntimeError('Оба сервиса распознавания недоступны; запись сохранена для повтора') from error
+    transcript = _recognize_dictate(audio)
     if not isinstance(transcript, str) or not transcript.strip():
         raise ValueError('Речь в записи не распознана')
     return dict(text=transcript.strip())

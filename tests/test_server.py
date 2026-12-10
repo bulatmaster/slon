@@ -127,46 +127,50 @@ class ServerTest(unittest.TestCase):
             server.transcribe_upload(dict(request, token='wrong'), io.BytesIO(audio))
         with self.assertRaises(ValueError):
             server.transcribe_upload(request, io.BytesIO(audio[:-1]))
-        response = io.BytesIO(json.dumps({'text': 'Начало и конец'}).encode())
-        original = server.subprocess.run
-        def recognize(args, **kwargs):
-            if args[0].endswith('/vw'):
-                return subprocess.CompletedProcess(args, 0, 'test-token', '')
-            return original(args, **kwargs)
-        with patch.object(server.subprocess, 'run', side_effect=recognize), \
-             patch.object(server, 'urlopen', return_value=response) as upload:
+        with patch.object(server, '_recognize_dictate', return_value='  Начало и конец  ') as recognize:
             self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)),
                              {'text': 'Начало и конец'})
-            self.assertEqual(upload.call_args.args[0].data, audio)
+            recognize.assert_called_once_with(audio)
 
-    def test_dictation_uses_groq_only_when_gigaam_is_unavailable(self):
+    def test_dictation_reports_shared_recognizer_errors(self):
         audio = b'\0\0\0\x18ftypM4A recorded audio'
         request = dict(token='test-owner', size=len(audio))
-        with patch.object(server, '_recognize_gigaam', side_effect=OSError('offline')), \
-             patch.object(server, '_recognize_groq', return_value='  запасной текст  ') as groq:
-            self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)),
-                             {'text': 'запасной текст'})
-            groq.assert_called_once_with(audio)
-        with patch.object(server, '_recognize_gigaam', return_value='основной'), \
-             patch.object(server, '_recognize_groq') as groq:
-            self.assertEqual(server.transcribe_upload(request, io.BytesIO(audio)), {'text': 'основной'})
-            groq.assert_not_called()
-        with patch.object(server, '_recognize_gigaam', side_effect=OSError('offline')), \
-             patch.object(server, '_recognize_groq', side_effect=OSError('offline')):
-            with self.assertRaisesRegex(RuntimeError, 'запись сохранена'):
+        with patch.object(server, '_recognize_dictate', side_effect=RuntimeError('нет модели')):
+            with self.assertRaisesRegex(RuntimeError, 'нет модели'):
                 server.transcribe_upload(request, io.BytesIO(audio))
+        for transcript in ('', '  ', None):
+            with patch.object(server, '_recognize_dictate', return_value=transcript):
+                with self.assertRaisesRegex(ValueError, 'Речь в записи не распознана'):
+                    server.transcribe_upload(request, io.BytesIO(audio))
 
-    def test_groq_receives_complete_m4a_as_multipart(self):
-        audio = b'\0\0\0\x18ftypM4A actual audio'
-        response = io.BytesIO(b'{"text":"ok"}')
-        with patch.object(server.Path, 'read_text', return_value='example-key'), \
-             patch.object(server, 'urlopen', return_value=response) as upload:
-            self.assertEqual(server._recognize_groq(audio), 'ok')
-            call = upload.call_args.args[0]
-            self.assertEqual(call.full_url, 'https://api.groq.com/openai/v1/audio/transcriptions')
-            self.assertIn(b'whisper-large-v3-turbo', call.data)
-            self.assertIn(audio, call.data)
-            self.assertIn('multipart/form-data; boundary=', call.get_header('Content-type'))
+    def test_dictation_calls_headless_desktop_command_and_cleans_audio(self):
+        audio = b'\0\0\0\x18ftypM4A complete recording'
+        paths = []
+        original = subprocess.Popen
+        def start(args, **kwargs):
+            self.assertEqual(args[:2], [str(Path.home() / '.local/bin/dictate'), 'transcribe'])
+            recording = Path(args[2])
+            self.assertEqual(recording.read_bytes(), audio)
+            self.assertEqual(kwargs['env']['TMPDIR'], str(recording.parent))
+            paths.append(recording)
+            return original([sys.executable, '-c', 'print("общий текст")'], **kwargs)
+        with patch.object(server.Path, 'is_file', return_value=True), \
+             patch.object(server.subprocess, 'Popen', side_effect=start):
+            self.assertEqual(server._recognize_dictate(audio).strip(), 'общий текст')
+        self.assertFalse(paths[0].exists())
+
+    def test_dictation_deadline_stops_the_whole_worker_group(self):
+        from unittest.mock import Mock
+        process = Mock(pid=123456)
+        process.communicate.side_effect = [subprocess.TimeoutExpired('dictate', 95), ('', '')]
+        process.poll.return_value = None
+        with patch.object(server.Path, 'is_file', return_value=True), \
+             patch.object(server.subprocess, 'Popen', return_value=process), \
+             patch.object(server.os, 'killpg') as kill:
+            with self.assertRaisesRegex(RuntimeError, '95 секунд'):
+                server._recognize_dictate(b'audio')
+        kill.assert_called_once_with(process.pid, server.signal.SIGKILL)
+        self.assertEqual(process.communicate.call_count, 2)
 
     def test_remote_environment_repaired_for_new_windows(self):
         server.tmux('set-environment', '-u', '-t', 'projects', 'DISPLAY')
