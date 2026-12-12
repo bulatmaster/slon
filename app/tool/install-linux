@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+app_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$app_dir"
+"$app_dir/tool/flutter" build linux --release --no-pub
+install_dir="$HOME/.local/opt/slon-flutter"
+mkdir -p "$install_dir" "$HOME/.local/share/applications"
+cp -a --remove-destination "$app_dir/build/linux/x64/release/bundle/." "$install_dir/"
+install -m 644 "$app_dir/../assets/icon.png" "$install_dir/icon.png"
+cat > "$install_dir/launch" <<LAUNCH
+#!/usr/bin/env bash
+export SLON_REPO="$app_dir/.."
+exec "$install_dir/slon" "\$@"
+LAUNCH
+chmod +x "$install_dir/launch"
+cat > "$HOME/.local/share/applications/slon-flutter.desktop" <<DESKTOP
+[Desktop Entry]
+Type=Application
+Name=SLON Flutter
+Comment=Flutter client for SLON
+Exec="$install_dir/launch"
+Icon=$install_dir/icon.png
+Terminal=false
+Categories=Development;TerminalEmulator;
+StartupWMClass=ru.bulat.slon.flutter
+DESKTOP
+printf 'Installed: %s\n' "$install_dir"

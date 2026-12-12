@@ -17,6 +17,8 @@ class SlonConnection extends ChangeNotifier {
   Map<String, dynamic>? profile;
   List<Map<String, dynamic>> windows = [];
   Map<String, dynamic> sessionHistory = const {};
+  List<String> recentWindows = [];
+  String? previewTarget;
 
   bool canNavigateHistory(int direction) =>
       connected && sessionHistory[direction < 0 ? 'back' : 'forward'] == true;
@@ -62,7 +64,12 @@ class SlonConnection extends ChangeNotifier {
       await file.delete();
     }
     final value = await storage.read(key: 'connection');
-    if (value != null) profile = Map<String, dynamic>.from(jsonDecode(value));
+    if (value != null) {
+      final saved = Map<String, dynamic>.from(jsonDecode(value));
+      // Experimental HTTPS profiles cannot be used as SSH credentials.
+      // Keep stored data until the user saves a replacement profile.
+      profile = saved['mode'] == 'host' ? null : saved;
+    }
     emit();
   }
 
@@ -360,6 +367,7 @@ class SlonConnection extends ChangeNotifier {
     final result = await command('list');
     if (generation != _generation) return;
     sessionHistory = (result['history'] as Map<String, dynamic>?) ?? const {};
+    recentWindows = (result['recent'] as List? ?? []).whereType<String>().toList();
     windows = (result['windows'] as List)
         .map((e) => Map<String, dynamic>.from(e))
         .toList();
@@ -368,6 +376,15 @@ class SlonConnection extends ChangeNotifier {
 
   Map<String, dynamic>? get current =>
       windows.where((w) => w['active'] == true).firstOrNull;
+
+  void showActiveWindow(String id) {
+    if (!windows.any((row) => row['id'] == id)) return;
+    if (current?['id'] == id) return;
+    for (final row in windows) {
+      row['active'] = row['id'] == id;
+    }
+    emit();
+  }
 
   Future<void> setProjectTag(String group, String tag) async {
     await command('project-tag', name: group, tag: tag);

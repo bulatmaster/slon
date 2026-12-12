@@ -3,6 +3,7 @@
 from pathlib import Path
 import os
 import re
+import socket
 import subprocess
 import sys
 import time
@@ -13,6 +14,29 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
 import visit_history as history
 
 DELAY = 2.0
+
+
+def notify_desktop(window):
+    runtime = os.environ.get('XDG_RUNTIME_DIR')
+    if not runtime:
+        return
+    directory = Path(runtime) / 'slon-desktop-events'
+    if not directory.is_dir():
+        return
+    data = (str(time.monotonic_ns()) + ' ' + window + '\n').encode()
+    for path in directory.glob('*.sock'):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+                peer.settimeout(.05)
+                peer.connect(str(path))
+                peer.sendall(data)
+        except (ConnectionRefusedError, FileNotFoundError):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        except OSError:
+            pass
 
 
 def tmux(*args):
@@ -38,6 +62,11 @@ def main(args):
     if len(args) > 2:
         # run-shell may start without TMUX, including on named servers.
         os.environ['TMUX'] = args[2] + ',0,0'
+    # Hooks run asynchronously; a preview may already have moved elsewhere.
+    # A delayed hook must not put an abandoned preview into visit history.
+    if tmux('display-message', '-p', '-t', session, '#{window_id}') != window:
+        return
+    notify_desktop(window)
     if tmux('show-options', '-t', session, '-qv', '@agent_preview') != '1':
         history.observe(tmux, session, window, [wid for wid, _ in windows(session)])
     remember(session, window)

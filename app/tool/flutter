@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# Use the project SDK without changing the shell's global PATH.
+set -euo pipefail
+sdk="${SLON_FLUTTER_SDK:-$HOME/.cache/slon/flutter}"
+if [[ ! -x "$sdk/bin/flutter" ]]; then
+  printf 'Flutter SDK not found: %s\nSee app/LINUX.md.\n' "$sdk" >&2
+  exit 1
+fi
+export PATH="$sdk/bin:$PATH"
+exec "$sdk/bin/flutter" "$@"

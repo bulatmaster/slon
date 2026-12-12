@@ -1,17 +1,23 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:convert';
 
 import 'package:flutter/gestures.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
+import 'local_connection.dart';
 import 'dictation.dart';
 import 'quick_keys.dart';
 import 'recorded_dictation.dart';
 import 'terminal_ime.dart';
 import 'terminal_links.dart';
+import 'session_groups.dart';
+import 'session_picker.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
@@ -66,12 +72,14 @@ class Workspace extends StatefulWidget {
 }
 
 class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
-  late final connection = widget.connection ?? SlonConnection();
+  late final connection = widget.connection ?? (defaultTargetPlatform == TargetPlatform.linux ? LocalConnection() : SlonConnection());
   final scaffold = GlobalKey<ScaffoldState>();
   final terminalView = GlobalKey<TerminalViewState>();
   final terminalFocus = FocusNode();
+  final desktopTerminalController = TerminalController(suspendPointerInput: true);
   final terminalScroll = ScrollController();
   final activeDrawerRow = GlobalKey();
+  String? lastSidebarActiveId;
   bool historyNavigating = false;
   PointerDownEvent? terminalTouch;
   TerminalIme? terminalIme;
@@ -125,12 +133,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   final collapsed = <String>{};
   String query = '';
-  double fontSize = 12;
+  double fontSize = defaultTargetPlatform == TargetPlatform.linux ? 15 : 12;
+  bool desktopSidebar = true;
+  bool groupByActivity = false;
+  bool groupingEdited = false;
+  Future<void> groupingWrites = Future<void>.value();
+  bool pickerOpen = false;
   final quickModifiers = <QuickModifier>{};
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    HardwareKeyboard.instance.addHandler(globalShortcut);
     if (Platform.isAndroid || Platform.isIOS) {
       terminalIme = TerminalIme(
         terminal: connection.terminal,
@@ -175,6 +189,24 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     composer.addListener(saveDraft);
     draftRestored = restoreDraft();
     connection.addListener(changed);
+    lastSidebarActiveId = connection.current?['id'] as String?;
+    revealActiveInSidebar();
+    SlonConnection.storage.read(key: 'sidebar-grouping').then((value) {
+      if (mounted && !groupingEdited) {
+        setState(() => groupByActivity = value == 'activity');
+        revealActiveInSidebar();
+      }
+    }).catchError((Object _) {});
+    if (connection is LocalConnection) {
+      desktopPreferences.readAsString().then((text) {
+        final data = jsonDecode(text);
+        if (mounted) { setState(() {
+          fontSize = ((data['fontSize'] as num?)?.toDouble() ?? 15).clamp(8, 28);
+          desktopSidebar = data['sidebar'] != false;
+        }); }
+        if (mounted && desktopSidebar) revealActiveInSidebar();
+      }).catchError((Object _) {});
+    }
     connection
         .load()
         .then((_) {
@@ -230,7 +262,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       quickModifiers.clear();
     }
     syncConnectionService();
-    if (mounted) setState(() {});
+    final activeId = connection.connected ? (connection.current?['id'] as String?) : null;
+    final activeChanged = activeId != lastSidebarActiveId;
+    lastSidebarActiveId = activeId;
+    if (mounted) {
+      setState(() {});
+      if (activeChanged && activeId != null) revealActiveInSidebar();
+    }
   }
 
   Future<void> navigateHistory(int direction) async {
@@ -251,16 +289,37 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   void drawerChanged(bool opened) {
     if (!opened) return;
-    final group = connection.current?['group'] as String?;
-    if (group != null) setState(() => collapsed.remove(group));
+    revealActiveInSidebar();
+  }
+
+  void revealActiveInSidebar() {
+    if (!mounted || !connection.connected) return;
+    final desktop = defaultTargetPlatform == TargetPlatform.linux;
+    if (desktop ? !desktopSidebar : scaffold.currentState?.isDrawerOpen != true) return;
+    final active = connection.current;
+    final id = active?['id'] as String?;
+    if (id == null) return;
+    final group = active?['group'] as String?;
+    if (!groupByActivity && group != null && collapsed.remove(group)) {
+      setState(() {});
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !connection.connected || connection.current?['id'] != id) return;
       final rowContext = activeDrawerRow.currentContext;
-      if (mounted && rowContext != null) {
-        Scrollable.ensureVisible(
-          rowContext,
-          alignment: .5,
-          duration: const Duration(milliseconds: 200),
-        );
+      if (rowContext == null) return; // A search may hide this row.
+      final object = rowContext.findRenderObject();
+      final scrollable = Scrollable.maybeOf(rowContext);
+      if (object == null || !object.attached || scrollable == null) return;
+      final viewport = RenderAbstractViewport.maybeOf(object);
+      if (viewport == null) return;
+      final position = scrollable.position;
+      if (!position.hasContentDimensions) return;
+      final top = viewport.getOffsetToReveal(object, 0).offset;
+      final bottom = viewport.getOffsetToReveal(object, 1).offset;
+      final target = top < position.pixels ? top : bottom > position.pixels ? bottom : position.pixels;
+      final offset = target.clamp(position.minScrollExtent, position.maxScrollExtent);
+      if (offset != position.pixels) {
+        position.animateTo(offset, duration: const Duration(milliseconds: 150), curve: Curves.easeOut);
       }
     });
   }
@@ -341,12 +400,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final cell = render.getCellOffset(render.globalToLocal(event.position));
     final url = terminalLinkAt(connection.terminal, cell);
     if (url == null) {
+      if (defaultTargetPlatform == TargetPlatform.linux) { terminalFocus.requestFocus(); return; }
       openTerminalKeyboard();
       return;
     }
-    closeTerminalKeyboard();
+    if (defaultTargetPlatform != TargetPlatform.linux) closeTerminalKeyboard();
     try {
-      await const MethodChannel('slon/platform')
+      await MethodChannel(defaultTargetPlatform == TargetPlatform.linux ? 'slon/desktop' : 'slon/platform')
           .invokeMethod<void>('openUrl', url.toString());
     } catch (_) {
       if (mounted) notice('Не удалось открыть ссылку');
@@ -356,9 +416,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    HardwareKeyboard.instance.removeHandler(globalShortcut);
     terminalFocus.removeListener(terminalFocusChanged);
     terminalIme?.close();
     terminalFocus.dispose();
+    desktopTerminalController.dispose();
     terminalScroll.dispose();
     connection.removeListener(changed);
     connection.dispose();
@@ -374,6 +436,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
+      // Allow one new attempt when returning to the app after a lost connection.
+      _autoConnectAttempted = false;
       voice.cancel();
     } else if (state == AppLifecycleState.detached) {
       connection.disconnect();
@@ -387,16 +451,164 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     terminalIme?.flush();
     if (action != 'rename') clearModifiers();
     if (voice.busy) voice.cancel();
+    final previous = connection.current?['id'] as String?;
+    if (action == 'select' && id != null) connection.showActiveWindow(id);
     try {
       await connection.act(action, id: id, name: name);
     } catch (e) {
+      if (action == 'select' && id != null && previous != null && connection.current?['id'] == id) {
+        connection.showActiveWindow(previous);
+      }
       if (mounted) {
         notice('$e');
       }
     }
   }
 
-  Future<void> edit(Map<String, dynamic> row, String action) async {
+  bool globalShortcut(KeyEvent event) {
+    final keyboard = HardwareKeyboard.instance;
+    if (defaultTargetPlatform != TargetPlatform.linux || !connection.connected ||
+        pickerOpen || ModalRoute.of(context)?.isCurrent != true ||
+        (event is! KeyDownEvent && event is! KeyRepeatEvent) || keyboard.isMetaPressed) {
+      return false;
+    }
+    final ctrl = keyboard.isControlPressed, shift = keyboard.isShiftPressed;
+    final alt = keyboard.isAltPressed, physical = event.physicalKey;
+    final down = event is KeyDownEvent;
+    if (ctrl && shift && !alt) {
+      if (physical == PhysicalKeyboardKey.keyP) {
+        if (down) unawaited(openSessionPicker());
+        return true;
+      }
+      if (physical == PhysicalKeyboardKey.keyT) {
+        if (down) unawaited(act('new'));
+        return true;
+      }
+      if (physical == PhysicalKeyboardKey.keyW) {
+        final row = connection.current;
+        if (down && row != null) unawaited(edit(row, 'close', focusConfirm: true));
+        return true;
+      }
+      if (physical == PhysicalKeyboardKey.keyB) {
+        if (down) toggleDesktopSidebar();
+        return true;
+      }
+    }
+    final key = event.logicalKey;
+    final zoomIn = key == LogicalKeyboardKey.equal || key == LogicalKeyboardKey.add || key == LogicalKeyboardKey.numpadAdd;
+    final zoomOut = key == LogicalKeyboardKey.minus || key == LogicalKeyboardKey.numpadSubtract;
+    final zoomReset = key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.numpad0;
+    if (ctrl && !alt && (zoomIn || zoomOut || zoomReset)) {
+      setState(() => fontSize = zoomReset ? 15 : (fontSize + (zoomOut ? -1 : 1)).clamp(8, 28));
+      return true;
+    }
+    if (alt && !ctrl && !shift &&
+        (event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight)) {
+      if (down) unawaited(navigateHistory(event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1));
+      return true;
+    }
+    if (!connection.controlling) return false;
+    String? sequence;
+    if (ctrl && event.logicalKey == LogicalKeyboardKey.tab) {
+      sequence = alt ? (shift ? '\x1b[18;5~' : '\x1b[19;5~')
+          : (shift ? '\x1b[1;5Q' : '\x1b[1;5P');
+    } else if (!ctrl && !alt && !shift && event.logicalKey == LogicalKeyboardKey.f2) {
+      sequence = '\x1b[15;5~';
+    } else if (alt && !shift) {
+      const digits = [PhysicalKeyboardKey.digit1, PhysicalKeyboardKey.digit2,
+        PhysicalKeyboardKey.digit3, PhysicalKeyboardKey.digit4, PhysicalKeyboardKey.digit5,
+        PhysicalKeyboardKey.digit6, PhysicalKeyboardKey.digit7, PhysicalKeyboardKey.digit8,
+        PhysicalKeyboardKey.digit9, PhysicalKeyboardKey.digit0];
+      final index = digits.indexOf(physical);
+      if (index >= 0) {
+        const suffixes = ['P', 'Q', 'R', 'S', '15~', '17~', '18~', '19~', '20~', '21~'];
+        final suffix = suffixes[index], modifier = ctrl ? 7 : 4;
+        sequence = suffix.length == 1 ? '\x1b[1;$modifier$suffix'
+            : '\x1b[${suffix.substring(0, suffix.length - 1)};$modifier~';
+      }
+    }
+    if (sequence == null) return false;
+    connection.key(sequence);
+    return true;
+  }
+
+  Future<void> openSessionPicker() async {
+    pickerOpen = true;
+    var started = false;
+    final original = connection.current?['id'] as String?;
+    Future<void>? worker;
+    String? pending;
+    Object? previewError;
+    Future<void> runPreviews() async {
+      while (pending != null && connection.connected) {
+        final id = pending!;
+        pending = null;
+        try {
+          await connection.command('preview-select', id: id);
+        } catch (error) {
+          previewError = error;
+        }
+      }
+    }
+    void preview(String id) {
+      connection.previewTarget = id;
+      connection.showActiveWindow(id);
+      pending = id;
+      worker ??= runPreviews().whenComplete(() => worker = null);
+    }
+    try {
+      await connection.command('preview-start');
+      started = true;
+      connection.previewTarget = original;
+      if (!mounted || !connection.connected) return;
+      final selected = await showDialog<String>(context: context,
+        builder: (_) => SessionPicker(windows: connection.windows, recent: connection.recentWindows,
+          onPreview: preview));
+      final finalId = selected ?? original;
+      if (finalId != null) {
+        connection.previewTarget = finalId;
+        connection.showActiveWindow(finalId);
+      }
+      while (worker != null) {
+        await worker;
+      }
+      if (connection.connected) {
+        await connection.command('preview-end', id: selected, name: selected == null ? 'cancel' : 'commit');
+        started = false;
+        connection.previewTarget = null;
+        await connection.refresh();
+        if (previewError != null && mounted) notice('Не удалось показать вкладку: $previewError');
+      }
+    } catch (error) {
+      if (mounted) notice('Не удалось открыть поиск вкладок: $error');
+    } finally {
+      if (started && connection.connected) {
+        try {
+          await connection.command('preview-end', name: 'cancel');
+          connection.previewTarget = null;
+          await connection.refresh();
+        } catch (_) {}
+      }
+      connection.previewTarget = null;
+      pickerOpen = false;
+      if (mounted && connection.controlling) terminalFocus.requestFocus();
+    }
+  }
+
+  void setGrouping(bool activity) {
+    setState(() { groupingEdited = true; groupByActivity = activity; });
+    revealActiveInSidebar();
+    groupingWrites = groupingWrites.then((_) => SlonConnection.storage.write(
+      key: 'sidebar-grouping', value: activity ? 'activity' : 'projects',
+    )).catchError((Object _) { if (mounted) notice('Не удалось сохранить режим списка'); });
+  }
+
+  void toggleDesktopSidebar() {
+    setState(() => desktopSidebar = !desktopSidebar);
+    if (desktopSidebar) revealActiveInSidebar();
+  }
+
+  Future<void> edit(Map<String, dynamic> row, String action, {bool focusConfirm = false}) async {
     if (action == 'memory') {
       try {
         await connection.setSleeping(row['id'], row['sleeping'] != true);
@@ -450,6 +662,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               child: const Text('Отмена'),
             ),
             FilledButton(
+              autofocus: focusConfirm,
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Закрыть'),
             ),
@@ -522,6 +735,20 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ),
       ),
     );
+    if (action != null && mounted) await edit(row, action);
+  }
+
+  Future<void> desktopTabMenu(Map<String, dynamic> row, Offset position) async {
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final action = await showMenu<String>(context: context,
+      position: RelativeRect.fromRect(position & const Size(1, 1), Offset.zero & overlay.size),
+      items: [
+        PopupMenuItem(enabled: false, child: Text('${row['title']}', maxLines: 1, overflow: TextOverflow.ellipsis)),
+        PopupMenuItem(value: 'memory', child: Text(row['sleeping'] == true ? 'Вернуть в память' : 'Выгрузить из памяти')),
+        const PopupMenuItem(value: 'tag', child: Text('Цвет метки')),
+        const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
+        const PopupMenuItem(value: 'close', child: Text('Закрыть вкладку')),
+      ]);
     if (action != null && mounted) await edit(row, action);
   }
 
@@ -668,12 +895,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
-  Widget drawerSession(Map<String, dynamic> row, double indent) {
+  Widget drawerSession(Map<String, dynamic> row, double indent, {bool showProject = false}) {
     final tag = tagColors[row['chatTag']];
     return Padding(
       key: row['active'] == true ? activeDrawerRow : null,
       padding: EdgeInsetsDirectional.fromSTEB(48 + indent, 0, 8, 2),
-      child: Material(
+      child: GestureDetector(
+        onSecondaryTapDown: defaultTargetPlatform == TargetPlatform.linux
+            ? (details) => desktopTabMenu(row, details.globalPosition) : null,
+        child: Material(
         color: row['active'] == true
             ? green.withValues(alpha: .18)
             : Colors.transparent,
@@ -706,6 +936,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     ),
             ),
           ),
+          subtitle: showProject ? Text(
+            '${row['group']}', maxLines: 1, overflow: TextOverflow.ellipsis,
+            style: const TextStyle(fontSize: 11, color: Colors.white54),
+          ) : null,
           trailing: row['bell'] == true
               ? const Icon(
                   Icons.notifications_active,
@@ -725,11 +959,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 }
               : null,
         ),
+        ),
       ),
     );
   }
 
   Widget drawer() {
+    final chronological = activityGroups(connection.windows.where(
+      (row) => '${row['title']} ${row['group']}'.toLowerCase().contains(query),
+    ).toList());
     final groups = <String, List<Map<String, dynamic>>>{};
     for (final row in connection.windows) {
       groups.putIfAbsent(row['group'], () => []).add(row);
@@ -759,13 +997,30 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                       color: green,
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 4),
                   const Text(
                     'SLON',
                     style: TextStyle(fontSize: 19, letterSpacing: 3),
                   ),
                   const Spacer(),
+                  ToggleButtons(
+                    isSelected: [!groupByActivity, groupByActivity],
+                    onPressed: (index) => setGrouping(index == 1),
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 32),
+                    borderRadius: BorderRadius.circular(8),
+                    borderColor: Colors.white24,
+                    selectedBorderColor: Colors.white24,
+                    fillColor: green.withValues(alpha: .18),
+                    color: Colors.white54,
+                    selectedColor: green,
+                    children: [
+                      Tooltip(message: 'По проектам', child: Icon(groupByActivity ? Icons.folder_outlined : Icons.folder, size: 19)),
+                      Tooltip(message: 'По активности', child: Icon(groupByActivity ? Icons.access_time_filled : Icons.access_time, size: 19)),
+                    ],
+                  ),
+                  const SizedBox(width: 4),
                   IconButton(
+                    visualDensity: VisualDensity.compact,
                     tooltip: 'Новая вкладка',
                     onPressed: connection.connected ? () => act('new') : null,
                     icon: const Icon(Icons.add),
@@ -798,7 +1053,19 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               child: SingleChildScrollView(
                 child: Column(
                   children: [
-                    for (final group in names)
+                    if (groupByActivity)
+                      for (final entry in chronological.entries) ...[
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 14, 18, 6),
+                          child: Align(alignment: Alignment.centerLeft,
+                            child: Semantics(header: true, child: Text(entry.key,
+                              style: const TextStyle(fontWeight: FontWeight.w700))),
+                          ),
+                        ),
+                        for (final row in entry.value)
+                          drawerSession(row, -32, showProject: true),
+                      ],
+                    if (!groupByActivity) for (final group in names)
                       if (groups[group]!.any(
                         (r) => '${r['title']} $group'.toLowerCase().contains(
                           query,
@@ -820,25 +1087,58 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             const Divider(height: 1),
             ListTile(
               leading: const Icon(Icons.settings_outlined),
-              title: const Text('Подключение'),
+              title: Text(connection is LocalConnection ? 'Настройки' : 'Подключить компьютер'),
               onTap: settings,
             ),
-            if (connection.connected)
-              ListTile(
-                leading: const Icon(Icons.link_off),
-                title: const Text('Отключиться'),
-                onTap: () {
-                  connection.disconnect();
-                  scaffold.currentState?.closeDrawer();
-                },
-              ),
           ],
         ),
       ),
     );
   }
 
+  File get desktopPreferences => File('${Platform.environment['HOME']}/.config/slon/desktop.json');
+  Future<void> saveDesktopPreferences() async {
+    await desktopPreferences.parent.create(recursive: true);
+    await desktopPreferences.writeAsString(jsonEncode({'fontSize': fontSize, 'sidebar': desktopSidebar}));
+  }
+  Future<void> desktopSettings() async {
+    await showDialog<void>(context: context, builder: (context) => StatefulBuilder(
+      builder: (context, update) => AlertDialog(
+        title: const Text('Настройки SLON'),
+        content: SizedBox(width: 520, child: SingleChildScrollView(child: Column(
+          mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Этот компьютер', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            Text('Локальные сессии · ${connection.connected ? "работают" : "недоступны"}'),
+            const SizedBox(height: 16),
+            const SizedBox(height: 24),
+            Text('Размер шрифта: ${fontSize.round()}'),
+            Slider(value: fontSize.clamp(8, 28), min: 8, max: 28, divisions: 20,
+              onChanged: (value) { setState(() => fontSize = value); update(() {}); }),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Боковая панель'),
+              value: desktopSidebar, onChanged: (value) { setState(() => desktopSidebar = value); if (value) revealActiveInSidebar(); update(() {}); }),
+            const Divider(),
+            const Text('Горячие клавиши', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Ctrl+Shift+C / Ctrl+Insert - копирование\n'
+              'Ctrl+V / Ctrl+Shift+V / Shift+Insert - вставка\n'
+              'Ctrl+Tab / Ctrl+Shift+Tab - вкладки\n'
+              'Ctrl+Shift+T - новая вкладка\nCtrl+Shift+W - закрыть вкладку\n'
+              'Ctrl+Shift+B - боковая панель\nAlt+← / → - история\n'
+              'Ctrl+плюс / минус - размер шрифта\nCtrl+0 - сброс размера'),
+          ],
+        ))),
+        actions: [TextButton(onPressed: () async {
+          await saveDesktopPreferences();
+          if (context.mounted) Navigator.pop(context);
+        }, child: const Text('Готово'))],
+      ),
+    ));
+  }
+
   Future<void> settings() async {
+    if (connection is LocalConnection) { await desktopSettings(); return; }
     scaffold.currentState?.closeDrawer();
     final updated = await Navigator.of(context).push<Map<String, dynamic>>(
       MaterialPageRoute(
@@ -848,6 +1148,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (updated != null) {
       connection.disconnect();
       await connection.saveProfile(updated);
+      if (mounted) await connectTerminal();
     }
   }
 
@@ -1003,6 +1304,51 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     };
   }
 
+  Future<void> copyDesktop() async {
+    final selection = desktopTerminalController.selection;
+    if (selection != null) {
+      await Clipboard.setData(ClipboardData(text: connection.terminal.buffer.getText(selection)));
+    }
+  }
+
+  Future<void> desktopContextMenu(Offset position) async {
+    final action = await showMenu<String>(context: context,
+      position: RelativeRect.fromRect(position & Size.zero, Offset.zero & MediaQuery.sizeOf(context)),
+      items: [
+        PopupMenuItem(value: 'copy', enabled: desktopTerminalController.selection != null,
+          child: const Text('Копировать    Ctrl+Shift+C')),
+        const PopupMenuItem(value: 'paste', child: Text('Вставить    Ctrl+Shift+V')),
+      ]);
+    if (action == 'copy') await copyDesktop();
+    if (action == 'paste') await pasteDesktop();
+    terminalFocus.requestFocus();
+  }
+
+  static const desktopChannel = MethodChannel('slon/desktop');
+  bool pastingDesktop = false;
+  Future<void> pasteDesktop() async {
+    if (pastingDesktop || !connection.controlling) return;
+    pastingDesktop = true;
+    final target = connection.current?['id'];
+    try {
+      final image = await desktopChannel.invokeMethod<bool>('clipboardHasImage') ?? false;
+      if (!connection.controlling || connection.current?['id'] != target) return;
+      if (image) {
+        // The local terminal program reads the original desktop clipboard.
+        connection.key('\x16');
+      } else {
+        final text = await Clipboard.getData(Clipboard.kTextPlain);
+        if (connection.controlling && connection.current?['id'] == target && text?.text != null) {
+          connection.terminal.paste(text!.text!);
+        }
+      }
+    } catch (error) {
+      if (mounted) notice('Не удалось вставить из буфера: $error');
+    } finally {
+      pastingDesktop = false;
+    }
+  }
+
   KeyEventResult terminalKeyEvent(FocusNode node, KeyEvent event) {
     if (terminalIme?.isComposing == true) {
       return KeyEventResult.skipRemainingHandlers;
@@ -1011,6 +1357,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       return KeyEventResult.ignored;
     }
     final keyboard = HardwareKeyboard.instance;
+    if (Platform.isLinux && connection.controlling) {
+      final ctrl = keyboard.isControlPressed;
+      final shift = keyboard.isShiftPressed;
+      final alt = keyboard.isAltPressed;
+      final physical = event.physicalKey;
+      if ((ctrl && shift && physical == PhysicalKeyboardKey.keyC) ||
+          (ctrl && event.logicalKey == LogicalKeyboardKey.insert)) {
+        if (event is KeyDownEvent) unawaited(copyDesktop());
+        return KeyEventResult.handled;
+      }
+      if (!alt && ((ctrl && physical == PhysicalKeyboardKey.keyV) ||
+          (shift && event.logicalKey == LogicalKeyboardKey.insert))) {
+        if (event is KeyDownEvent) unawaited(pasteDesktop());
+        return KeyEventResult.handled;
+      }
+    }
     final extra = {
       if (keyboard.isControlPressed) QuickModifier.ctrl,
       if (keyboard.isAltPressed) QuickModifier.alt,
@@ -1245,6 +1607,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final active = connection.current;
+    final desktop = defaultTargetPlatform == TargetPlatform.linux;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     if (terminalIme?.isComposing == true) {
       // TerminalView resets its composition overlay when it rebuilds.
@@ -1257,11 +1620,23 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
     final workspace = Scaffold(
       key: scaffold,
-      drawer: drawer(),
+      drawer: desktop || !connection.connected ? null : drawer(),
       onDrawerChanged: drawerChanged,
       resizeToAvoidBottomInset: true,
       appBar: AppBar(
-        title: Column(
+        toolbarHeight: desktop ? 44 : null,
+        leading: desktop ? IconButton(
+          tooltip: 'Боковая панель',
+          icon: const Icon(Icons.menu),
+          onPressed: connection.connected
+              ? toggleDesktopSidebar
+              : null,
+        ) : null,
+        title: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onPanStart: desktop ? (_) => desktopChannel.invokeMethod<void>('drag') : null,
+          onDoubleTap: desktop ? () => desktopChannel.invokeMethod<void>('maximize') : null,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
@@ -1276,6 +1651,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                 style: const TextStyle(fontSize: 11, color: Colors.white54),
               ),
           ],
+        ),
         ),
         actions: [
           if (connection.connected) ...[
@@ -1301,6 +1677,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               icon: const Icon(Icons.add),
             ),
           if (connection.connected && active != null) menu(active),
+          if (desktop) ...[
+            IconButton(tooltip: 'Свернуть окно', icon: const Icon(Icons.remove),
+              onPressed: () => desktopChannel.invokeMethod<void>('minimize')),
+            IconButton(tooltip: 'Развернуть окно', icon: const Icon(Icons.crop_square),
+              onPressed: () => desktopChannel.invokeMethod<void>('maximize')),
+            IconButton(tooltip: 'Закрыть окно', icon: const Icon(Icons.close),
+              onPressed: () => desktopChannel.invokeMethod<void>('close')),
+          ],
           if (!connection.connected)
             IconButton(
               tooltip: 'Настройки',
@@ -1331,15 +1715,18 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           child: TerminalView(
                             connection.terminal,
                             key: terminalView,
+                            controller: desktop ? desktopTerminalController : null,
+                            onSecondaryTapUp: desktop ? (details, _) => desktopContextMenu(details.globalPosition) : null,
                             focusNode: terminalFocus,
                             scrollController: terminalScroll,
                             keyboardType: TextInputType.text,
                             onKeyEvent: terminalKeyEvent,
-                            hardwareKeyboardOnly: terminalIme != null,
+                            hardwareKeyboardOnly: desktop || terminalIme != null,
                             readOnly: !connection.controlling,
                             textStyle: TerminalStyle(
                               fontSize: fontSize,
-                              fontFamily: 'monospace',
+                              fontFamily: desktop ? 'Adwaita Mono' : 'monospace',
+                              fontFamilyFallback: const ['Liberation Mono', 'monospace'],
                             ),
                             padding: const EdgeInsets.symmetric(
                               horizontal: 8,
@@ -1355,7 +1742,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   ],
                 ),
               ),
-              if (connection.controlling)
+              if (connection.controlling && !desktop)
                 ConstrainedBox(
                   constraints: BoxConstraints(
                     maxHeight: (space.maxHeight - 40).clamp(0, space.maxHeight),
@@ -1400,7 +1787,13 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         closeTerminalKeyboard();
         FocusManager.instance.primaryFocus?.unfocus();
       },
-      child: workspace,
+      child: desktop ? Row(children: [
+        if (desktopSidebar && connection.connected)
+          SizedBox(width: 310, child: drawer()),
+        if (desktopSidebar && connection.connected)
+          const VerticalDivider(width: 1),
+        Expanded(child: workspace),
+      ]) : workspace,
     );
   }
 }

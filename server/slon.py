@@ -21,6 +21,7 @@ import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import visit_history as history
+from chat_activity import codex_activity
 
 SOCKET = os.environ.get('SLON_SOCKET', 'agent-terminal')
 SESSION = os.environ.get('SLON_SESSION', 'projects')
@@ -50,7 +51,7 @@ def sync_graphical_environment():
         return
     for line in result.stdout.splitlines():
         key, _, value = line.partition('=')
-        if key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR') and value:
+        if key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') and value:
             tmux('set-environment', '-t', SESSION, key, value)
 
 
@@ -96,6 +97,7 @@ def restore_layout():
 
 def claim_desktop(token):
     with control_lock():
+        cancel_picker_preview()
         option('@slon_owner', token)
         option('@slon_device', 'desktop')
         mobile_tty = option('@slon_tty')
@@ -232,8 +234,14 @@ def windows():
                          cwd=p['pane_current_path'], pane=p['pane_id'],
                          active=p['window_active'] == '1', bell=p['@agent_attention'] == '1',
                          sleeping=p['@agent_sleeping'] == '1', manual=p['@tabby_name_locked'] == '1',
-                         chatTag=p['@slon_chat_tag'])
-    return list(rows.values())
+                         chatTag=p['@slon_chat_tag'], command=p['pane_current_command'],
+                         paneTitle=p['pane_title'])
+    result = list(rows.values())
+    activity = codex_activity(result)
+    for row in result:
+        row['lastActivity'] = activity.get(row['id'], 0)
+        del row['command'], row['paneTitle']
+    return result
 
 
 def read_project_tags():
@@ -293,6 +301,24 @@ def require_owner(token):
         raise ValueError('Управление на другом устройстве. Нажми «Подключиться».')
 
 
+def cancel_picker_preview():
+    """Restore an abandoned SLON preview, without disturbing other pickers."""
+    if not option('@slon_preview_owner'):
+        return
+    original = option('@slon_preview_original')
+    rows = windows()
+    row = next((item for item in rows if item['id'] == original), None)
+    if row:
+        try:
+            prepare_window(row)
+            tmux('select-window', '-t', row['id'])
+        except RuntimeError:
+            pass  # The original window may have closed during the handover.
+    option('@slon_preview_owner', '')
+    option('@slon_preview_original', '')
+    option('@agent_preview', '')
+
+
 HISTORY_ACTIONS = {'history-back': -1, 'history-forward': 1}
 
 
@@ -334,7 +360,16 @@ def _api(request):
         available = [row['id'] for row in rows]
         current = next((row['id'] for row in rows if row['active']), None)
         items, index = history.read(tmux, SESSION, current, available)
+        try:
+            recent = json.loads(option('@agent_recent_windows') or '[]')
+            if not isinstance(recent, list):
+                recent = []
+        except ValueError:
+            recent = []
+        recent = list(dict.fromkeys([wid for wid in recent if isinstance(wid, str) and wid in available]
+                                    + list(reversed(items[:index + 1]))))
         return dict(windows=rows, history=history.buttons(items, index, available),
+                    recent=recent,
                     **control_state(), version=2)
     row = next((r for r in rows if r['id'] == request.get('id')), None)
     if action in ('sleep', 'wake'):
@@ -362,6 +397,42 @@ def _api(request):
             tmux(*target, '-u', '@slon_chat_tag')
         return dict(ok=True)
     require_owner(request.get('token'))
+    if action == 'preview-start':
+        if option('@agent_preview') == '1':
+            raise ValueError('Поиск вкладок уже открыт')
+        current = next((item['id'] for item in rows if item['active']), '')
+        option('@slon_preview_owner', request['token'])
+        option('@slon_preview_original', current)
+        option('@agent_preview', '1')
+        option('@agent_view_token', 'preview')
+        return dict(ok=True)
+    if action in ('preview-select', 'preview-end'):
+        if option('@slon_preview_owner') != request.get('token'):
+            raise ValueError('Предпросмотр уже закрыт')
+        original = option('@slon_preview_original')
+        target = request.get('id') if action == 'preview-select' or request.get('name') == 'commit' else original
+        preview = next((item for item in rows if item['id'] == target), None)
+        if preview:
+            prepare_window(preview)
+            tmux('select-window', '-t', preview['id'])
+        elif action == 'preview-select':
+            raise ValueError('Вкладка уже закрыта')
+        if action == 'preview-end':
+            option('@slon_preview_owner', '')
+            option('@slon_preview_original', '')
+            option('@agent_preview', '')
+            if preview and target != original and request.get('name') == 'commit':
+                available = [item['id'] for item in rows]
+                history.observe(tmux, SESSION, target, available)
+                try:
+                    recent = json.loads(option('@agent_recent_windows') or '[]')
+                    if not isinstance(recent, list):
+                        recent = []
+                except ValueError:
+                    recent = []
+                recent = [target] + [wid for wid in recent if isinstance(wid, str) and wid != target and wid in available]
+                option('@agent_recent_windows', json.dumps(recent[:100]))
+        return dict(ok=True)
     if action in HISTORY_ACTIONS:
         history_move(rows, HISTORY_ACTIONS[action], prepare_window)
         return dict(ok=True)
@@ -382,9 +453,11 @@ def _api(request):
     elif action == 'close':
         if len(rows) <= 1:
             raise ValueError('Оставь хотя бы одну вкладку, чтобы сохранить сессию')
-        for other in rows:
-            if other['id'] != row['id']:
-                prepare_window(other)
+        if row['active']:
+            index = rows.index(row)
+            target = rows[index + 1] if index + 1 < len(rows) else rows[index - 1]
+            prepare_window(target)
+            tmux('select-window', '-t', target['id'])
         tmux('kill-window', '-t', row['id'])
     elif action == 'new':
         sync_graphical_environment()
@@ -557,18 +630,19 @@ def restore_sidebar_after_attach(token, tty, child):
         time.sleep(.05)
 
 
-def terminal(token):
+def terminal(token, device="mobile"):
     """The only client controlling the PTY. Detached clients' agents stay alive."""
     if not re.fullmatch(r'[a-zA-Z0-9-]{16,80}', token):
         raise ValueError('Некорректный идентификатор устройства')
     tty = os.ttyname(0)
     # A second mobile client inherits the original zoom state for eventual restoration.
     with control_lock():
+        cancel_picker_preview()
         if option('@slon_device') != 'mobile':
             option('@slon_zoom', '{}')
             save_sidebar_width()
         option('@slon_owner', token)
-        option('@slon_device', 'mobile')
+        option('@slon_device', device)
         option('@slon_tty', tty)
     stopped = threading.Event()
     child = None
@@ -617,6 +691,7 @@ def terminal(token):
             thread.join(timeout=6)
         with control_lock():
             if option('@slon_owner') == token:
+                cancel_picker_preview()
                 option('@slon_owner', '')
                 option('@slon_tty', '')
                 option('@slon_device', 'desktop')
@@ -628,7 +703,13 @@ def terminal(token):
 def main():
     # authorized_keys uses a forced command, so arbitrary SSH commands cannot run.
     args = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', '')) or sys.argv[1:]
-    if args == ['watch']:
+    if args == ['ensure-local'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
+        exists = subprocess.run(['tmux', '-L', SOCKET, 'has-session', '-t', '=' + SESSION],
+                                capture_output=True, timeout=5)
+        if exists.returncode:
+            tmux('new-session', '-d', '-s', SESSION, '-c', str(Path.home()))
+        sync_graphical_environment()
+    elif args == ['watch']:
         watch()
     elif args == ['desktop'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
         desktop()
@@ -636,6 +717,8 @@ def main():
         with control_lock():
             if control_state()['device'] != 'mobile':
                 history_move(windows(), HISTORY_ACTIONS[args[0]], lambda _: None)
+    elif len(args) == 2 and args[0] == 'local-terminal' and not os.environ.get('SSH_ORIGINAL_COMMAND'):
+        terminal(args[1], device='desktop')
     elif len(args) == 2 and args[0] == 'terminal':
         terminal(args[1])
     elif len(args) == 2 and args[0] in ('api', 'image', 'paste', 'speech') and len(args[1]) < 10000:

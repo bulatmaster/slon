@@ -1,0 +1,75 @@
+import 'package:flutter/foundation.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:slon/connection.dart';
+import 'package:slon/main.dart';
+
+class SidebarConnection extends SlonConnection {
+  SidebarConnection() {
+    connected = true;
+    controlling = true;
+    windows = List.generate(30, (i) => {
+      'id': '@$i', 'title': 'Session $i', 'group': 'Project', 'path': '/project',
+      'active': i == 0, 'lastActivity': 2000000000 - i,
+    });
+  }
+  @override
+  Future<void> load() async {}
+  void select(int i) {
+    for (final row in windows) { row['active'] = row['id'] == '@$i'; }
+    emit();
+  }
+}
+
+void main() {
+  testWidgets('Desktop sidebar reveals switched tabs without overriding manual scrolling', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1100, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = SidebarConnection();
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    final drawer = find.byType(Drawer);
+    final list = find.descendant(of: drawer, matching: find.byType(SingleChildScrollView)).first;
+    Finder row(int i) => find.descendant(of: drawer, matching: find.text('Session $i'));
+    void visible(int i) {
+      final rect = tester.getRect(row(i));
+      final viewport = tester.getRect(list);
+      expect(rect.top, greaterThanOrEqualTo(viewport.top));
+      expect(rect.bottom, lessThanOrEqualTo(viewport.bottom));
+    }
+    connection.select(24);
+    await tester.pumpAndSettle();
+    visible(24);
+    final scroll = tester.state<ScrollableState>(find.descendant(of: list, matching: find.byType(Scrollable)).first);
+    scroll.position.jumpTo(0);
+    await tester.pumpAndSettle();
+    connection.emit();
+    await tester.pumpAndSettle();
+    expect(scroll.position.pixels, 0);
+    connection.select(1);
+    await tester.pumpAndSettle();
+    visible(1);
+    await tester.tap(find.descendant(of: drawer, matching: find.text('Project')).first);
+    await tester.pumpAndSettle();
+    expect(row(24), findsNothing);
+    connection.select(24);
+    await tester.pumpAndSettle();
+    visible(24);
+    await tester.tap(find.byTooltip('По активности'));
+    await tester.pumpAndSettle();
+    visible(24);
+    connection.select(0);
+    await tester.pumpAndSettle();
+    visible(0);
+    await tester.enterText(find.descendant(of: drawer, matching: find.byType(TextField)), 'Session 1');
+    await tester.pumpAndSettle();
+    connection.select(24);
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(find.descendant(of: drawer, matching: find.byType(TextField))).controller!.text, 'Session 1');
+    expect(row(24), findsNothing);
+  });
+}

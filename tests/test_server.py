@@ -33,6 +33,52 @@ class ServerTest(unittest.TestCase):
     def call(self, action, **kw):
         return server.api(dict(action=action, token='test-owner', id=self.first['id'], **kw))
 
+    def test_windows_include_activity_timestamp(self):
+        activity = self.first['lastActivity']
+        self.assertIsInstance(activity, int)
+        # A shell has no identifiable conversation or message timestamp.
+        self.assertEqual(activity, 0)
+        self.assertLessEqual(activity, int(time.time()))
+
+    def test_preview_cancel_restores_window_and_commit_updates_recent(self):
+        first = self.first['id']
+        second = server.tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', 'projects:')
+        hook = Path(server.__file__).resolve().parents[1] / 'desktop/ack-notification.py'
+        server.tmux('set-hook', '-t', server.SESSION, 'session-window-changed',
+                    f'''run-shell "{hook} '#{{session_id}}' '#{{window_id}}' '#{{socket_path}}'"''')
+        server.option('@agent_recent_windows', json.dumps([first]))
+        server.option('@slon_history', json.dumps([[first], 0]))
+        self.call('preview-start')
+        server.api(dict(action='preview-select', token='test-owner', id=second))
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), second)
+        self.call('preview-end', name='cancel')
+        time.sleep(.3)
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), first)
+        self.assertEqual(json.loads(server.option('@agent_recent_windows')), [first])
+        self.assertEqual(json.loads(server.option('@slon_history')), [[first], 0])
+        self.assertNotEqual(server.option('@agent_preview'), '1')
+        self.call('preview-start')
+        server.api(dict(action='preview-select', token='test-owner', id=second))
+        server.api(dict(action='preview-end', token='test-owner', id=second, name='commit'))
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), second)
+        self.assertEqual(json.loads(server.option('@agent_recent_windows'))[0], second)
+
+    def test_close_selects_next_then_previous_at_end(self):
+        second, third = [server.tmux('new-window', '-d', '-P', '-F', '#{window_id}',
+                                    '-t', 'projects:') for _ in range(2)]
+        server.tmux('select-window', '-t', second)
+        server.api(dict(action='close', token='test-owner', id=second))
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), third)
+        server.api(dict(action='close', token='test-owner', id=third))
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), self.first['id'])
+
+    def test_close_background_window_keeps_active_window(self):
+        second, third = [server.tmux('new-window', '-d', '-P', '-F', '#{window_id}',
+                                    '-t', 'projects:') for _ in range(2)]
+        server.tmux('select-window', '-t', second)
+        server.api(dict(action='close', token='test-owner', id=third))
+        self.assertEqual(next(r['id'] for r in server.windows() if r['active']), second)
+
     def test_visit_history_is_shared_with_desktop_switches(self):
         hook = Path(server.__file__).resolve().parents[1] / 'desktop/ack-notification.py'
         server.tmux('set-hook', '-t', server.SESSION, 'session-window-changed',

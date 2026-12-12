@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import unittest
 from unittest.mock import patch
@@ -15,6 +16,25 @@ def pane(**values):
 
 
 class StateTest(unittest.TestCase):
+    def test_activity_groups_include_collapsed_projects_and_order_newest_first(self):
+        newest = datetime(2026, 12, 11, 18)
+        earlier = datetime(2026, 12, 11, 9)
+        yesterday = datetime(2026, 12, 10, 23)
+        panes = [
+            pane(window_id=f'@{index}', window_index=str(index),
+                 window_activity=str(int(when.timestamp())) if when else '',
+                 **{'@tabby_group': 'project'})
+            for index, when in enumerate((earlier, yesterday, newest, None), 1)
+        ]
+        state = model.parse_state('\n'.join(panes), '@tabby_grp_collapsed_project 1')
+        groups = model.sidebar_groups(state, 'activity', today=newest.date())
+        self.assertEqual([group['name'] for group in groups],
+                         ['Сегодня', 'Вчера', 'Дата неизвестна'])
+        self.assertEqual([[w['id'] for w in group['windows']] for group in groups],
+                         [['@3', '@1'], ['@2'], ['@4']])
+        self.assertEqual(model.adjacent_visible_window(groups, '@1', 1), '@2')
+        self.assertTrue(model.sidebar_groups(state, 'projects')[0]['collapsed'])
+
     def test_tab_cycling_follows_sidebar_groups_and_wraps(self):
         groups = [
             {'collapsed': False, 'windows': [{'id': '@8'}, {'id': '@9'}]},

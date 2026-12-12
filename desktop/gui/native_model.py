@@ -6,6 +6,7 @@ and ordinary terminal clients continue to use the same server and windows.
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import date, timedelta
 import json
 import os
 from pathlib import Path
@@ -25,9 +26,28 @@ FIELDS = (
     '@agent_attention', '@agent_sleeping', '@slon_chat_tag',
     'pane_id', 'pane_title', 'pane_current_command', 'pane_current_path',
     'pane_start_command', 'pane_active', 'pane_left', 'pane_width',
-    'window_zoomed_flag',
+    'window_zoomed_flag', 'window_activity',
 )
 SEPARATOR = '\x1f'
+
+
+def sidebar_groups(state, mode, today=None):
+    if mode != 'activity':
+        return state['groups']
+    today = today or date.today()
+    yesterday = today - timedelta(days=1)
+    activity = state['activity']
+    windows = [window for group in state['groups'] for window in group['windows']]
+    buckets = defaultdict(list)
+    for window in sorted(windows, key=lambda w: (-activity.get(w['id'], 0), w['index'])):
+        timestamp = activity.get(window['id'], 0)
+        day = date.fromtimestamp(timestamp) if timestamp else None
+        name = {today: 'Сегодня', yesterday: 'Вчера'}.get(day)
+        if name is None:
+            name = day.strftime('%d.%m.%Y') if day else 'Дата неизвестна'
+        buckets[name].append(window)
+    return [{'name': name, 'windows': items, 'collapsed': False, 'depth': 0}
+            for name, items in buckets.items()]
 
 
 def adjacent_visible_window(groups, current, direction):
@@ -59,14 +79,14 @@ def read_options(text):
     return result
 
 
-def close_popup_in_sidebar_order(socket, session, tty, window, command, env):
+def close_popup_in_sidebar_order(socket, session, tty, window, command, env, mode='projects'):
     """After confirmation, align Tabby's choice with the desktop sidebar order."""
     next_window = None
     try:
         active = tmux(socket, 'display-message', '-p', '-c', tty, '#{session_name}|#{window_id}')
         if active == session + '|' + window:
             state = snapshot(socket, session)
-            next_window = adjacent_visible_window(state['groups'], window, 1)
+            next_window = adjacent_visible_window(sidebar_groups(state, mode), window, 1)
             if next_window == window:
                 next_window = None
     except (OSError, subprocess.SubprocessError, RuntimeError):
@@ -158,6 +178,7 @@ def parse_state(panes, options, project_tags=None, orders=None):
     project_tags = project_tags if isinstance(project_tags, dict) else {}
     orders = orders or {}
     windows, sidebar = {}, None
+    activity = {}
     for line in panes.splitlines():
         values = line.split(SEPARATOR)
         if len(values) != len(FIELDS):
@@ -173,6 +194,7 @@ def parse_state(panes, options, project_tags=None, orders=None):
         wid = p['window_id']
         if wid in windows and p['pane_active'] != '1':
             continue
+        activity[wid] = int(p['window_activity'] or '0')
         title = p['window_name']
         if p['@tabby_name_locked'] != '1' and p['pane_current_command'] not in ('bash', 'zsh', 'fish', 'sh'):
             title = p['pane_title'] or title
@@ -200,7 +222,7 @@ def parse_state(panes, options, project_tags=None, orders=None):
         result.append({'name': name, 'path': path, 'depth': len(parents),
                        'collapsed': opts.get('@tabby_grp_collapsed_' + name.replace(' ', '_')) == '1',
                        'tag': project_tags.get(path, ''), 'windows': groups[name]})
-    return {'groups': result, 'sidebar': sidebar,
+    return {'groups': result, 'sidebar': sidebar, 'activity': activity,
             'preview': opts.get('@agent_preview') == '1',
             'device': opts.get('@slon_device', 'desktop')}
 

@@ -93,6 +93,7 @@ class Window(Gtk.Window):
         self.connect('key-press-event', self.on_key)
         self.state = None
         self.last_groups = None
+        self.grouping = 'projects'
         self.fullscreened = False
         self.busy = False
         self.dragging = False
@@ -154,6 +155,18 @@ class Window(Gtk.Window):
         self.back_button.set_sensitive(False)
         self.forward_button.set_sensitive(False)
         self.sidebar.pack_start(toolbar, False, False, 0)
+        grouping = Gtk.ComboBoxText()
+        grouping.append('projects', 'По проектам')
+        grouping.append('activity', 'По активности')
+        grouping.set_active_id(self.grouping)
+        grouping.set_tooltip_text('Группировка вкладок')
+        grouping.connect('changed', self.change_grouping)
+        grouping.set_margin_start(7)
+        grouping.set_margin_end(7)
+        grouping.set_margin_top(4)
+        grouping.set_margin_bottom(4)
+        self.sidebar.pack_start(grouping, False, False, 0)
+        grouping.show()
         self.scroller = Gtk.ScrolledWindow()
         self.scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         self.rows = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
@@ -343,13 +356,24 @@ class Window(Gtk.Window):
         current = next((item['id'] for item in windows if item['active']), None)
         self.update_history_buttons()
         self.update_sidebar_visibility()
-        if state['groups'] != self.last_groups and not self.dragging and self.pressed_sidebar_row is None:
+        groups = model.sidebar_groups(state, self.grouping)
+        if groups != self.last_groups and not self.dragging and self.pressed_sidebar_row is None:
             follow = current != self.followed_window and (self.popup_open or time.monotonic() < self.keyboard_follow_until)
             if follow:
                 self.followed_window = current
-            self.last_groups = state['groups']
-            self.render_groups(state['groups'], follow=follow)
+            self.last_groups = groups
+            self.render_groups(groups, follow=follow)
         return False
+
+    def change_grouping(self, combo):
+        self.grouping = combo.get_active_id()
+        self.last_groups = None
+        self.pending_sidebar_scroll = None
+        self.scroller.get_vadjustment().set_value(0)
+        if self.state is not None:
+            self.last_groups = model.sidebar_groups(self.state, self.grouping)
+            self.render_groups(self.last_groups)
+        self.terminal.grab_focus()
 
     def start_resize(self, _widget, event):
         if event.button != 1:
@@ -467,21 +491,28 @@ class Window(Gtk.Window):
             self.rows.remove(child)
         for group_number, group in enumerate(groups, 1):
             active = any(w['active'] for w in group['windows'])
-            row = self.group_row(group, group_number, active)
-            self.enable_reordering(row, 'group', group['name'])
-            row.connect('button-press-event', self.on_group_press, group)
-            row.connect('button-release-event', self.on_group_release, group)
+            if self.grouping == 'activity':
+                row = self.title_label(group['name'], bold=True)
+                row.set_margin_start(12)
+                row.set_margin_top(8)
+                row.set_margin_bottom(4)
+            else:
+                row = self.group_row(group, group_number, active)
+                self.enable_reordering(row, 'group', group['name'])
+                row.connect('button-press-event', self.on_group_press, group)
+                row.connect('button-release-event', self.on_group_release, group)
             self.rows.pack_start(row, False, False, 0)
             if group['collapsed']:
                 if active:
                     self.active_row = row
                 continue
             for window_number, item in enumerate(group['windows'], 1):
-                number = window_number if active else None
+                number = window_number if active and self.grouping == 'projects' else None
                 row = self.window_row(item, number, group['depth'])
                 if item['active']:
                     self.active_row = row
-                self.enable_reordering(row, 'window', item['id'])
+                if self.grouping == 'projects':
+                    self.enable_reordering(row, 'window', item['id'])
                 row.connect('button-press-event', self.on_window_press, item, group)
                 row.connect('button-release-event', self.on_window_release, item)
                 self.rows.pack_start(row, False, False, 0)
@@ -599,12 +630,13 @@ class Window(Gtk.Window):
             self.show_error(str(error))
             return
         self.popup_open = True
+        grouping = self.grouping
         self.mark_follow_start()
 
         def worker():
             try:
                 if kind == 'close':
-                    model.close_popup_in_sidebar_order(SOCKET, SESSION, tty, window, command, env)
+                    model.close_popup_in_sidebar_order(SOCKET, SESSION, tty, window, command, env, grouping)
                 else:
                     subprocess.run(command, env=env, stdout=subprocess.DEVNULL,
                                    stderr=subprocess.DEVNULL, check=False)
@@ -699,7 +731,7 @@ class Window(Gtk.Window):
     def cycle_sidebar_window(self, direction, tty):
         # Queue relative steps, not precomputed targets: rapid key presses must
         # advance from the result of the preceding switch.
-        self.selections.put(('cycle', direction, tty))
+        self.selections.put(('cycle', direction, tty, self.grouping))
 
     def selection_worker(self):
         while True:
@@ -714,12 +746,12 @@ class Window(Gtk.Window):
                         capture_output=True, text=True, timeout=10, check=True,
                     )
                 elif isinstance(target, tuple):
-                    _, direction, tty = target
+                    _, direction, tty, grouping = target
                     config_dir = Path(os.environ.get('TABBY_CONFIG_DIR', HOME / '.config/agent-terminal/tabby'))
                     state = model.snapshot(SOCKET, SESSION, config=config_dir / 'config.yaml',
                                            state_dir=os.environ.get('TABBY_STATE_DIR'))
                     current = model.tmux(SOCKET, 'display-message', '-c', tty, '-p', '#{window_id}')
-                    next_window = model.adjacent_visible_window(state['groups'], current, direction)
+                    next_window = model.adjacent_visible_window(model.sidebar_groups(state, grouping), current, direction)
                     if next_window and next_window != current:
                         model.tmux(SOCKET, 'switch-client', '-c', tty, '-t', SESSION + ':' + next_window)
                 else:
@@ -735,10 +767,11 @@ class Window(Gtk.Window):
 
     def context_menu(self, event, item=None, group=None):
         menu = Gtk.Menu()
-        for delta, title in [(-1, '↑'), (1, '↓')]:
-            move = Gtk.MenuItem(label=title)
-            move.connect('activate', lambda _, direction=delta: self.move_by_menu(direction, item, group))
-            menu.append(move)
+        if self.grouping == 'projects':
+            for delta, title in [(-1, '↑'), (1, '↓')]:
+                move = Gtk.MenuItem(label=title)
+                move.connect('activate', lambda _, direction=delta: self.move_by_menu(direction, item, group))
+                menu.append(move)
         tag_menu = Gtk.Menu()
         for tag, name in [('', 'Без метки'), ('red', 'Красный'), ('orange', 'Оранжевый'),
                           ('yellow', 'Жёлтый'), ('green', 'Зелёный'), ('blue', 'Синий'),
