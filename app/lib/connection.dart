@@ -11,6 +11,10 @@ import 'package:path_provider/path_provider.dart';
 import 'package:xterm/xterm.dart';
 
 import 'terminal_links.dart';
+import 'address_recovery.dart';
+import 'pairing_recovery.dart';
+import 'phone_route.dart';
+import 'host_identity.dart';
 
 class SlonConnection extends ChangeNotifier {
   static const storage = FlutterSecureStorage();
@@ -19,6 +23,9 @@ class SlonConnection extends ChangeNotifier {
   Map<String, dynamic> sessionHistory = const {};
   List<String> recentWindows = [];
   String? previewTarget;
+  String? keyboardTarget;
+  final Map<String, DateTime> _lastInputActivity = {};
+  Future<void> _profileWrites = Future<void>.value();
 
   bool canNavigateHistory(int direction) =>
       connected && sessionHistory[direction < 0 ? 'back' : 'forward'] == true;
@@ -39,8 +46,12 @@ class SlonConnection extends ChangeNotifier {
   }
 
   SlonConnection() {
-    terminal.onOutput = (data) {
-      if (controlling) _shell?.stdin.add(utf8.encode(data));
+    terminal.onOutput = (value) {
+      if (terminal.automaticOutput) {
+        writeTerminalOutput(value);
+      } else {
+        key(value);
+      }
     };
     terminal.onResize = (w, h, pw, ph) {
       if (controlling && w > 0 && h > 0) _shell?.resizeTerminal(w, h, pw, ph);
@@ -63,6 +74,11 @@ class SlonConnection extends ChangeNotifier {
       );
       await file.delete();
     }
+    try {
+      await completePendingPairing(storage);
+    } catch (_) {
+      // Keep the previous connection and retry recovery on the next launch.
+    }
     final value = await storage.read(key: 'connection');
     if (value != null) {
       final saved = Map<String, dynamic>.from(jsonDecode(value));
@@ -73,13 +89,47 @@ class SlonConnection extends ChangeNotifier {
     emit();
   }
 
-  Future<void> saveProfile(Map<String, dynamic> value) async {
-    await storage.write(key: 'connection', value: jsonEncode(value));
-    profile = value;
-    emit();
+  Future<void> writeProfile(Map<String, dynamic> value) =>
+      storage.write(key: 'connection', value: jsonEncode(value));
+
+  Future<void> _queueProfileWrite(Future<void> Function() action) {
+    final write = _profileWrites.then((_) => action());
+    _profileWrites = write.catchError((Object _) {});
+    return write;
   }
 
-  SSHClient _client(SSHSocket socket, String user, String fingerprint) {
+  Future<void> saveProfile(Map<String, dynamic> value) => _queueProfileWrite(() async {
+    await writeProfile(value);
+    profile = value;
+    emit();
+  });
+
+  Future<void> _saveAutomaticProfile(Map<String, dynamic> value,
+      Map<String, dynamic> expected, int generation) => _queueProfileWrite(() async {
+    if (generation != _generation || !identical(profile, expected)) return;
+    await writeProfile(value);
+    if (generation == _generation && identical(profile, expected)) {
+      profile = value;
+      emit();
+    }
+  });
+
+  Future<void> recoverAddress(String host, int port, String key, {bool Function()? cancelled}) =>
+      recoverLocalAddress(host, port, key, cancelled: cancelled);
+
+  Future<List<InternetAddress>> lookupLocalHostname(String hostname) =>
+      InternetAddress.lookup(hostname, type: InternetAddressType.IPv4);
+
+  Future<bool> verifyDiscoveredHost(String host, int port, String fingerprint,
+      {bool Function()? cancelled}) =>
+      verifyLocalHostIdentity(host, port, fingerprint, cancelled: cancelled);
+
+  bool usableLocalDiscoveryAddress(InternetAddress address) =>
+      address.type == InternetAddressType.IPv4 && !address.isLoopback && !address.isMulticast &&
+      address.address != '0.0.0.0';
+
+  SSHClient _client(SSHSocket socket, String user, String fingerprint,
+      {void Function()? onHostKeyMismatch, void Function()? onHostKeyVerified}) {
     if (!fingerprint.startsWith('SHA256:')) {
       socket.close();
       throw StateError('Добавь отпечаток SSH-сервера в настройках');
@@ -88,7 +138,12 @@ class SlonConnection extends ChangeNotifier {
       socket,
       username: user,
       identities: SSHKeyPair.fromPem(profile!['privateKey'] as String),
-      onVerifyHostKey: (_, received) => utf8.decode(received) == fingerprint,
+      onVerifyHostKey: (_, received) {
+        final matches = utf8.decode(received) == fingerprint;
+        if (!matches) onHostKeyMismatch?.call();
+        if (matches) onHostKeyVerified?.call();
+        return matches;
+      },
       keepAliveInterval: const Duration(seconds: 15),
     );
   }
@@ -124,55 +179,139 @@ class SlonConnection extends ChangeNotifier {
     try {
       final p = profile!;
       SSHSocket socket;
-      final localHost = (p['localHost'] ?? '192.168.0.100').toString();
+      final localHost = (p['localHost'] ?? '').toString();
       if (localHost.isNotEmpty) {
-        SSHClient? local;
-        try {
-          message = 'Проверка локальной сети…';
-          emit();
-          final direct = await SSHSocket.connect(
-            localHost,
-            int.parse('${p['localPort'] ?? 2222}'),
-            timeout: const Duration(milliseconds: 1500),
-          );
-          if (_generation != generation) {
-            direct.close();
-            return;
+        Future<(bool, bool)> tryDirect(String address, {bool strict = true}) async {
+          SSHClient? local;
+          var hostKeyMismatch = false, hostKeyVerified = false, socketConnected = false;
+          try {
+            message = 'Проверка локальной сети…';
+            emit();
+            final direct = await SSHSocket.connect(
+              address,
+              int.parse('${p['localPort'] ?? 2222}'),
+              timeout: const Duration(milliseconds: 1500),
+            );
+            socketConnected = true;
+            if (_generation != generation) {
+              direct.close();
+              return (false, false);
+            }
+            local = _client(direct, p['user'], p['hostFingerprint'],
+                onHostKeyMismatch: () => hostKeyMismatch = true,
+                onHostKeyVerified: () => hostKeyVerified = true);
+            await local.authenticated.timeout(const Duration(seconds: 3));
+            if (_generation != generation) {
+              local.close();
+              return (false, false);
+            }
+            _host = local;
+            route = 'Локальная сеть';
+            return (false, true);
+          } catch (_) {
+            local?.close();
+            if (_generation != generation) return (false, false);
+            if (hostKeyMismatch && strict) {
+              throw StateError('Отпечаток SSH-сервера в локальной сети не совпадает');
+            }
+            return (!socketConnected, hostKeyVerified);
           }
-          local = _client(direct, p['user'], p['hostFingerprint']);
-          await local.authenticated.timeout(const Duration(seconds: 3));
-          if (_generation != generation) {
-            local.close();
-            return;
+        }
+        final (unreachable, _) = await tryDirect(localHost);
+        if (_generation != generation) return;
+        final recoveryPort = p['addressRecoveryPort'];
+        if (unreachable && recoveryPort is int && recoveryPort > 0 && recoveryPort <= 65535) {
+          var recovered = false;
+          try {
+            message = 'Восстановление локального подключения…';
+            emit();
+            await recoverAddress(localHost, recoveryPort, p['privateKey'] as String,
+                cancelled: () => _generation != generation);
+            recovered = true;
+          } catch (_) {
+            if (_generation != generation) return;
           }
-          _host = local;
-          route = 'Локальная сеть';
-        } catch (_) {
-          local?.close();
           if (_generation != generation) return;
+          if (recovered) await tryDirect(localHost);
+        }
+        if (_generation != generation) return;
+        final hostname = p['localHostname'];
+        if (_host == null && hostname is String &&
+            RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local$').hasMatch(hostname)) {
+          try {
+            final addresses = await lookupLocalHostname(hostname)
+                .timeout(const Duration(seconds: 2));
+            for (final address in addresses.take(4)) {
+              if (_generation != generation) return;
+              if (address.address == localHost || !usableLocalDiscoveryAddress(address)) continue;
+              final (_, verified) = await tryDirect(address.address, strict: false);
+              if (_generation != generation) return;
+              if (_host == null && recoveryPort is int && recoveryPort > 0 && recoveryPort <= 65535) {
+                try {
+                  final trusted = verified || await verifyDiscoveredHost(address.address, recoveryPort,
+                      p['hostFingerprint'] as String, cancelled: () => _generation != generation);
+                  if (_generation != generation) return;
+                  if (trusted) {
+                    await recoverAddress(address.address, recoveryPort, p['privateKey'] as String,
+                        cancelled: () => _generation != generation);
+                    if (_generation != generation) return;
+                    await tryDirect(address.address, strict: false);
+                  }
+                } catch (_) {
+                  if (_generation != generation) return;
+                }
+              }
+              if (_host != null) {
+                await _saveAutomaticProfile({...p, 'localHost': address.address}, p, generation);
+                if (_generation != generation) return;
+                break;
+              }
+            }
+          } catch (_) {
+            if (_generation != generation) return;
+          }
         }
       }
       if (_host == null) {
         if ((p['jumpHost'] ?? '').toString().isNotEmpty) {
-          _jump = _client(
-            await step(
-              SSHSocket.connect(
-                p['jumpHost'],
-                int.parse('${p['jumpPort'] ?? 22}'),
-                timeout: const Duration(seconds: 12),
-              ),
-              'Соединение с сервером…',
-              closeIfCancelled: (s) => s.close(),
-            ),
-            p['jumpUser'],
-            p['jumpFingerprint'],
-          );
-          await step(_jump!.authenticated, 'Авторизация на сервере…');
-          socket = await step(
-            _jump!.forwardLocal(p['host'], int.parse('${p['port']}')),
-            'Открытие туннеля к ноутбуку…',
-            closeIfCancelled: (s) => s.close(),
-          );
+          final clients = await tryPhoneRelays(phoneRelayRoutes(p), (candidate) async {
+            SSHClient? jump, host;
+            var active = true, mismatch = false;
+            Future<T> relayStep<T>(Future<T> task, String stage, {void Function(T)? closeIfCancelled}) {
+              message = stage;
+              emit();
+              return task.then((value) {
+                if (!active || _generation != generation) {
+                  closeIfCancelled?.call(value);
+                  throw PhoneRouteCancelled();
+                }
+                return value;
+              }).timeout(const Duration(seconds: 12));
+            }
+            try {
+              jump = _client(
+                await relayStep(SSHSocket.connect(candidate['jumpHost'], candidate['jumpPort'],
+                    timeout: const Duration(seconds: 12)), 'Соединение с сервером…',
+                    closeIfCancelled: (s) => s.close()),
+                candidate['jumpUser'], candidate['jumpFingerprint'], onHostKeyMismatch: () => mismatch = true);
+              await relayStep(jump.authenticated, 'Авторизация на сервере…');
+              final forwarded = await relayStep(jump.forwardLocal(candidate['host'], candidate['port']),
+                  'Открытие туннеля к ноутбуку…', closeIfCancelled: (s) => s.close());
+              host = _client(forwarded, p['user'], p['hostFingerprint'], onHostKeyMismatch: () => mismatch = true);
+              await relayStep(host.authenticated, 'Авторизация на ноутбуке…');
+              return (jump, host);
+            } catch (_) {
+              host?.close();
+              jump?.close();
+              if (_generation != generation) throw PhoneRouteCancelled();
+              if (mismatch) throw PhoneHostKeyMismatch();
+              rethrow;
+            } finally {
+              active = false;
+            }
+          });
+          _jump = clients.$1;
+          _host = clients.$2;
         } else {
           socket = await step(
             SSHSocket.connect(
@@ -183,9 +322,9 @@ class SlonConnection extends ChangeNotifier {
             'Соединение с ноутбуком…',
             closeIfCancelled: (s) => s.close(),
           );
+          _host = _client(socket, p['user'], p['hostFingerprint']);
+          await step(_host!.authenticated, 'Авторизация на ноутбуке…');
         }
-        _host = _client(socket, p['user'], p['hostFingerprint']);
-        await step(_host!.authenticated, 'Авторизация на ноутбуке…');
         route = (p['jumpHost'] ?? '').toString().isNotEmpty
             ? 'Через сервер'
             : 'Прямой SSH';
@@ -366,6 +505,19 @@ class SlonConnection extends ChangeNotifier {
     final generation = _generation;
     final result = await command('list');
     if (generation != _generation) return;
+    final oldProfile = profile;
+    if (oldProfile != null) {
+      final withRelay = mergePhoneRoute(oldProfile, result['phoneRoute']) ?? oldProfile;
+      final updated = mergePhoneLocal(withRelay, result['phoneLocal']) ?? withRelay;
+      if (!identical(updated, oldProfile) && generation == _generation && identical(profile, oldProfile)) {
+        try {
+          await _saveAutomaticProfile(updated, oldProfile, generation);
+        } catch (_) {
+          // A temporary secure-storage failure must not disconnect the terminal.
+        }
+        if (generation != _generation) return;
+      }
+    }
     sessionHistory = (result['history'] as Map<String, dynamic>?) ?? const {};
     recentWindows = (result['recent'] as List? ?? []).whereType<String>().toList();
     windows = (result['windows'] as List)
@@ -470,7 +622,24 @@ class SlonConnection extends ChangeNotifier {
   }
 
   void key(String value) {
+    if (controlling) {
+      writeTerminalOutput(value);
+      recordTerminalInput(value);
+    }
+  }
+
+  void writeTerminalOutput(String value) {
     if (controlling) _shell?.stdin.add(utf8.encode(value));
+  }
+
+  void recordTerminalInput(String value) {
+    final id = current?['id'] as String?;
+    if (!connected || !controlling || value.isEmpty || id == null) return;
+    final now = DateTime.now();
+    final previous = _lastInputActivity[id];
+    if (previous != null && now.difference(previous) < const Duration(seconds: 1)) return;
+    _lastInputActivity[id] = now;
+    unawaited(command('input-activity', id: id).catchError((Object _) => <String, dynamic>{}));
   }
 
   void disconnect({bool notify = true}) {

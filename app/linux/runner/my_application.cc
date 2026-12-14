@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include <flutter_linux/flutter_linux.h>
+#include <cstring>
 
 #include "flutter/generated_plugin_registrant.h"
 
@@ -11,9 +12,60 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+static gchar* window_state_path() {
+  return g_build_filename(g_get_user_config_dir(), "slon", "window.ini", nullptr);
+}
+
+static gboolean save_window_state(GtkWidget* widget, GdkEvent*, gpointer) {
+  auto* window = GTK_WINDOW(widget);
+  GdkWindow* surface = gtk_widget_get_window(widget);
+  if (!surface) return FALSE;
+  const GdkWindowState state = gdk_window_get_state(surface);
+  gint width = 1280, height = 720;
+  gtk_window_get_size(window, &width, &height);
+  g_autoptr(GKeyFile) file = g_key_file_new();
+  g_key_file_set_integer(file, "window", "width", width);
+  g_key_file_set_integer(file, "window", "height", height);
+  g_key_file_set_boolean(file, "window", "maximized", state & GDK_WINDOW_STATE_MAXIMIZED);
+  g_key_file_set_boolean(file, "window", "fullscreen", state & GDK_WINDOW_STATE_FULLSCREEN);
+  g_autofree gchar* path = window_state_path();
+  g_autofree gchar* directory = g_path_get_dirname(path);
+  g_mkdir_with_parents(directory, 0700);
+  g_autofree gchar* data = g_key_file_to_data(file, nullptr, nullptr);
+  g_file_set_contents(path, data, -1, nullptr);
+  return FALSE;
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+}
+
+static void files_dropped(GtkWidget* view, GdkDragContext* context, gint x, gint y,
+                          GtkSelectionData* selection, guint, guint time, gpointer) {
+  g_auto(GStrv) uris = gtk_selection_data_get_uris(selection);
+  g_autoptr(FlValue) paths = fl_value_new_list();
+  guint count = 0;
+  if (uris) for (gchar** uri = uris; *uri && count < 100; ++uri) {
+    g_autofree gchar* host = nullptr;
+    g_autoptr(GError) error = nullptr;
+    g_autofree gchar* filename = g_filename_from_uri(*uri, &host, &error);
+    if (!filename || (host && *host && !g_str_equal(host, "localhost")) ||
+        !g_file_test(filename, G_FILE_TEST_EXISTS)) continue;
+    g_autofree gchar* utf8 = g_filename_to_utf8(filename, -1, nullptr, nullptr, nullptr);
+    if (!utf8 || strlen(utf8) > 16384) continue;
+    fl_value_append_take(paths, fl_value_new_string(utf8));
+    ++count;
+  }
+  if (count) {
+    g_autoptr(FlValue) args = fl_value_new_map();
+    fl_value_set_string_take(args, "x", fl_value_new_int(x));
+    fl_value_set_string_take(args, "y", fl_value_new_int(y));
+    fl_value_set_string(args, "paths", paths);
+    auto* channel = FL_METHOD_CHANNEL(g_object_get_data(G_OBJECT(view), "slon-desktop-channel"));
+    fl_method_channel_invoke_method(channel, "dropFiles", args, nullptr, nullptr, nullptr);
+  }
+  gtk_drag_finish(context, count > 0, FALSE, time);
 }
 
 static void desktop_method(FlMethodChannel*, FlMethodCall* call, gpointer data) {
@@ -37,11 +89,22 @@ static void desktop_method(FlMethodChannel*, FlMethodCall* call, gpointer data) 
     FlValue* args = fl_method_call_get_args(call);
     const gchar* uri = fl_value_get_type(args) == FL_VALUE_TYPE_STRING
         ? fl_value_get_string(args) : nullptr;
-    if (!uri || !(g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "http://"))) {
+    const gboolean web = uri && (g_str_has_prefix(uri, "https://") || g_str_has_prefix(uri, "http://"));
+    const gboolean file = uri && g_str_has_prefix(uri, "file://");
+    if (!web && !file) {
       fl_method_call_respond_error(call, "invalid_url", "Unsupported URL", nullptr, nullptr);
       return;
     }
     g_autoptr(GError) error = nullptr;
+    if (file) {
+      g_autofree gchar* host = nullptr;
+      g_autofree gchar* path = g_filename_from_uri(uri, &host, &error);
+      if (!path || (host && *host && !g_str_equal(host, "localhost")) ||
+          !g_file_test(path, G_FILE_TEST_EXISTS)) {
+        fl_method_call_respond_error(call, "invalid_file", "Local file is unavailable", nullptr, nullptr);
+        return;
+      }
+    }
     if (!gtk_show_uri_on_window(window, uri, GDK_CURRENT_TIME, &error)) {
       fl_method_call_respond_error(call, "open_url", error->message, nullptr, nullptr);
       return;
@@ -62,9 +125,18 @@ static void my_application_activate(GApplication* application) {
 
   GtkWindow* window =
       GTK_WINDOW(gtk_application_window_new(GTK_APPLICATION(application)));
-  gtk_window_set_default_size(window, 1280, 720);
+  g_autoptr(GKeyFile) saved = g_key_file_new();
+  g_autofree gchar* state_path = window_state_path();
+  gboolean has_state = g_key_file_load_from_file(saved, state_path, G_KEY_FILE_NONE, nullptr);
+  gint width = has_state ? g_key_file_get_integer(saved, "window", "width", nullptr) : 1280;
+  gint height = has_state ? g_key_file_get_integer(saved, "window", "height", nullptr) : 720;
+  gtk_window_set_default_size(window, CLAMP(width, 320, 8192), CLAMP(height, 240, 8192));
   gtk_window_set_decorated(window, FALSE);
-  gtk_window_maximize(window);
+  if (has_state && g_key_file_get_boolean(saved, "window", "fullscreen", nullptr))
+    gtk_window_fullscreen(window);
+  else if (!has_state || g_key_file_get_boolean(saved, "window", "maximized", nullptr))
+    gtk_window_maximize(window);
+  g_signal_connect(window, "delete-event", G_CALLBACK(save_window_state), nullptr);
 
   // If you want to use a header bar, uncomment the following lines.
   // Header bars are commonly used in GNOME based desktop environments and
@@ -102,6 +174,10 @@ static void my_application_activate(GApplication* application) {
       fl_engine_get_binary_messenger(fl_view_get_engine(view)),
       "slon/desktop", FL_METHOD_CODEC(codec));
   fl_method_channel_set_method_call_handler(channel, desktop_method, window, nullptr);
+  const GtkTargetEntry targets[] = {{const_cast<gchar*>("text/uri-list"), 0, 0}};
+  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, targets, 1, GDK_ACTION_COPY);
+  g_object_set_data_full(G_OBJECT(view), "slon-desktop-channel", g_object_ref(channel), g_object_unref);
+  g_signal_connect(view, "drag-data-received", G_CALLBACK(files_dropped), nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

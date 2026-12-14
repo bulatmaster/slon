@@ -236,7 +236,7 @@ void main() {
     }
   });
 
-  testWidgets('Losing terminal control retains sidebar and takeover action', (
+  testWidgets('Losing terminal control hides sidebar and offers takeover', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -269,12 +269,6 @@ void main() {
       MaterialApp(home: Workspace(connection: connection)),
     );
     await tester.pump();
-    connection.controlling = false;
-    connection.emit();
-    await tester.pump();
-    expect(find.text('Открыть терминал'), findsOneWidget);
-    expect(find.textContaining('Управление'), findsNothing);
-    expect(find.byTooltip('Открыть клавиатуру'), findsNothing);
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
     expect(find.text('Test agent'), findsWidgets);
@@ -306,10 +300,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(rowTitle, findsNothing);
     expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    expect(find.text('Вернуть управление'), findsOneWidget);
+    expect(find.text('Управление на другом устройстве'), findsOneWidget);
+    expect(find.byTooltip('Открыть клавиатуру'), findsNothing);
+    expect(find.byType(Drawer), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Project tags can change while the laptop has terminal control', (
+  testWidgets('Project tags can change while this device has control', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -320,9 +321,6 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Workspace(connection: connection)),
     );
-    await tester.pump();
-    connection.controlling = false;
-    connection.emit();
     await tester.pump();
     await tester.tap(find.byIcon(Icons.menu));
     await tester.pumpAndSettle();
@@ -341,7 +339,7 @@ void main() {
     await tester.tap(find.text('Фиолетовый'));
     await tester.pumpAndSettle();
     expect(tester.widget<Icon>(dot).color, const Color(0xffbf5af2));
-    expect(connection.controlling, isFalse);
+    expect(connection.controlling, isTrue);
     await tester.longPress(project);
     await tester.pumpAndSettle();
     await tester.tap(find.text('Без метки'));
@@ -351,9 +349,9 @@ void main() {
   });
 
   testWidgets(
-    'Chat menu sets and clears a tag while desktop owns the terminal',
+    'Chat menu sets and clears a tag while this device has control',
     (tester) async {
-      final connection = TaggedProjectsConnection()..controlling = false;
+      final connection = TaggedProjectsConnection();
       await tester.pumpWidget(
         MaterialApp(home: Workspace(connection: connection)),
       );
@@ -384,7 +382,7 @@ void main() {
       await setColor('Красный');
       expect(tester.widget<Icon>(dot).color, const Color(0xffff453a));
       expect(connection.windows.single['tag'], 'blue');
-      expect(connection.controlling, isFalse);
+      expect(connection.controlling, isTrue);
       await setColor('Без метки');
       expect(dot, findsNothing);
       await tester.pumpWidget(const SizedBox());

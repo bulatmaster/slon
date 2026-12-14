@@ -1,4 +1,5 @@
 import importlib.util
+import base64
 import io
 import json
 import os
@@ -33,6 +34,99 @@ class ServerTest(unittest.TestCase):
     def call(self, action, **kw):
         return server.api(dict(action=action, token='test-owner', id=self.first['id'], **kw))
 
+    def test_graphical_environment_includes_desktop_session_for_new_windows(self):
+        result = subprocess.CompletedProcess([], 0, stdout=(
+            'DISPLAY=:77\nWAYLAND_DISPLAY=wayland-test\nXDG_CURRENT_DESKTOP=GNOME\n'
+            'XDG_SESSION_TYPE=wayland\nXDG_SESSION_DESKTOP=gnome\nUNRELATED=private\n'))
+        with patch.object(server.subprocess, 'run', return_value=result), patch.object(server, 'tmux') as tmux:
+            server.sync_graphical_environment()
+        calls = [call.args for call in tmux.call_args_list]
+        self.assertIn(('set-environment', '-t', server.SESSION, 'XDG_CURRENT_DESKTOP', 'GNOME'), calls)
+        self.assertIn(('set-environment', '-t', server.SESSION, 'XDG_SESSION_TYPE', 'wayland'), calls)
+        self.assertFalse(any('UNRELATED' in call for call in calls))
+
+    def test_cold_start_loads_explicit_tmux_configuration(self):
+        socket = 'slon-cold-' + uuid.uuid4().hex[:8]
+        self.addCleanup(lambda: subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True))
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'tmux.conf'
+            config.write_text('set-option -g @slon_test_config loaded\n')
+            env = dict(os.environ, SLON_SOCKET=socket, SLON_SESSION='projects', SLON_TMUX_CONFIG=str(config))
+            subprocess.run([sys.executable, server.__file__, 'ensure-local'], env=env, check=True)
+            result = subprocess.check_output(['tmux', '-L', socket, 'show-options', '-gqv', '@slon_test_config'], text=True)
+            self.assertEqual(result.strip(), 'loaded')
+            subprocess.run([sys.executable, server.__file__, 'ensure-local'], env=env, check=True)
+            self.assertEqual(subprocess.check_output(['tmux', '-L', socket, 'list-windows', '-t', 'projects'], text=True).count('\n'), 1)
+
+    def test_activity_continues_without_any_connected_client(self):
+        socket = 'slon-observer-' + uuid.uuid4().hex[:8]
+        self.addCleanup(lambda: subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True))
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            config = home / 'tmux.conf'
+            config.write_text('set-option -g default-command "bash --noprofile --norc"\n')
+            env = dict(os.environ, HOME=str(home), SLON_SOCKET=socket, SLON_SESSION='projects',
+                       SLON_TMUX_CONFIG=str(config))
+            subprocess.run([sys.executable, server.__file__, 'ensure-local'], env=env, check=True)
+            activity_dir = home / '.cache/slon/activity'
+            deadline = time.monotonic() + 8
+            while time.monotonic() < deadline and not list(activity_dir.glob('*.json')):
+                time.sleep(.1)
+            snapshots = list(activity_dir.glob('*.json'))
+            self.assertEqual(len(snapshots), 1, 'background observer did not start')
+            window = subprocess.check_output(['tmux', '-L', socket, 'display-message', '-p', '-t',
+                                              'projects', '#{window_id}'], text=True).strip()
+            # Only this isolated shell receives input. No SLON client is running.
+            subprocess.run(['tmux', '-L', socket, 'send-keys', '-t', 'projects',
+                            "printf 'observer-test-line\\n'", 'Enter'], check=True)
+            deadline = time.monotonic() + 12
+            activity = {}
+            while time.monotonic() < deadline:
+                activity = json.loads(snapshots[0].read_text()).get('times', {})
+                if window in activity:
+                    break
+                time.sleep(.2)
+            self.assertIn(window, activity)
+            self.assertGreaterEqual(activity[window], int(time.time()) - 12)
+
+    def test_phone_cold_start_creates_one_configured_session(self):
+        socket = 'slon-phone-cold-' + uuid.uuid4().hex[:8]
+        self.addCleanup(lambda: subprocess.run(['tmux', '-L', socket, 'kill-server'], capture_output=True))
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / 'tmux.conf'
+            config.write_text('set-option -g @slon_test_config phone-loaded\n')
+            request = base64.urlsafe_b64encode(json.dumps({'action': 'list'}).encode()).decode()
+            env = dict(os.environ, SLON_SOCKET=socket, SLON_SESSION='projects',
+                       SLON_TMUX_CONFIG=str(config), SSH_ORIGINAL_COMMAND='api ' + request)
+            processes = [subprocess.Popen([sys.executable, server.__file__], env=env,
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) for _ in range(2)]
+            for process in processes:
+                stdout, stderr = process.communicate(timeout=20)
+                self.assertEqual(process.returncode, 0, stderr)
+                self.assertIn('result', json.loads(stdout))
+            option = subprocess.check_output(['tmux', '-L', socket, 'show-options', '-gqv', '@slon_test_config'], text=True)
+            self.assertEqual(option.strip(), 'phone-loaded')
+            windows = subprocess.check_output(['tmux', '-L', socket, 'list-windows', '-t', 'projects'], text=True)
+            self.assertEqual(windows.count('\n'), 1)
+
+    def test_only_obsolete_tui_hooks_are_removed(self):
+        legacy = 'run-shell -b "/usr/bin/python3 /tmp/slon/desktop/gui/tui_policy.py detached #{client_tty}"'
+        other = 'run-shell "true"'
+        server.tmux('set-hook', '-g', 'client-detached[87]', legacy)
+        server.tmux('set-hook', '-g', 'client-detached[88]', other)
+        server.tmux('set-hook', '-t', server.SESSION, 'client-attached[89]',
+                    'run-shell -b "/usr/bin/python3 /tmp/slon/desktop/gui/tui_policy.py attached #{client_tty}"')
+        env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION=server.SESSION)
+        env.pop('SSH_ORIGINAL_COMMAND', None)
+        subprocess.run([sys.executable, server.__file__, 'ensure-local'], env=env, check=True)
+        global_hooks = server.tmux('show-hooks', '-g')
+        session_hooks = server.tmux('show-hooks', '-t', server.SESSION)
+        self.assertNotIn('client-detached[87]', global_hooks)
+        self.assertIn('client-detached[88]', global_hooks)
+        self.assertNotIn('client-attached[89]', session_hooks)
+        self.assertEqual(len(server.windows(False)), 1)
+        server.cleanup_legacy_hooks()
+
     def test_windows_include_activity_timestamp(self):
         activity = self.first['lastActivity']
         self.assertIsInstance(activity, int)
@@ -40,10 +134,90 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(activity, 0)
         self.assertLessEqual(activity, int(time.time()))
 
+    def test_activity_in_a_nonselected_pane_counts_for_its_window(self):
+        pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}',
+                           '-t', self.first['pane'], 'bash --noprofile --norc')
+        row = server.windows(False, include_panes=True)[0]
+        self.assertNotEqual(row['pane'], pane)
+        self.assertEqual(set(row['activityPanes']), {row['pane'], pane})
+        original = server.terminal_activity
+        now = [100]
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(server, 'codex_activity', return_value={}), \
+             patch.object(server, 'terminal_activity',
+                          side_effect=lambda rows, tmux, socket, session, **kwargs:
+                          original(rows, tmux, socket, session, directory, now[0], **kwargs)):
+            self.assertEqual(server.windows()[0]['lastActivity'], 0)
+            server.tmux('select-pane', '-t', pane)
+            now[0] = 101
+            self.assertEqual(server.windows()[0]['lastActivity'], 0)
+            server.tmux('select-pane', '-t', row['pane'])
+            server.tmux('send-keys', '-t', pane, "printf 'SLON_BACKGROUND_PANE\\n'", 'Enter')
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                if 'SLON_BACKGROUND_PANE' in server.tmux('capture-pane', '-p', '-t', pane).splitlines():
+                    break
+                time.sleep(.05)
+            else:
+                self.fail('Inactive pane did not produce output')
+            now[0] = 102
+            self.assertEqual(server.windows()[0]['lastActivity'], 102)
+            self.assertNotIn('activityPanes', server.api({'action': 'list'})['windows'][0])
+
+    def test_codex_integration_failure_does_not_break_windows(self):
+        with patch.object(server, 'codex_activity', side_effect=RuntimeError('unsupported schema')), \
+             patch.object(server, 'terminal_activity', return_value={self.first['id']: 123}):
+            row = server.windows()[0]
+            self.assertEqual(row['id'], self.first['id'])
+            self.assertEqual(row['lastActivity'], 123)
+
+    def test_list_supplies_only_authenticated_phones_saved_relay_route(self):
+        from devices import DeviceRegistry
+        from relay_config import DEFAULT
+        from test_device_relay import key, ROUTE
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            registry = DeviceRegistry(root / '.local/state/slon/devices.json')
+            phone = registry.add('Phone', key(9))
+            registry.set_route(phone['id'], DEFAULT, ROUTE)
+            auth = root / 'auth'
+            auth.write_text('publickey ' + key(9) + '\n')
+            with patch.dict(os.environ, {'HOME': directory, 'SSH_USER_AUTH': str(auth)}), \
+                 patch.object(server, 'local_route', return_value={'addresses': ['192.168.1.2'], 'port': 2223}):
+                result = server.api({'action': 'list'})
+                self.assertEqual(result['phoneRoute'], ROUTE)
+                self.assertEqual(result['phoneLocal'], {'addresses': ['192.168.1.2'], 'port': 2223})
+                auth.write_text('publickey ' + key(10) + '\n')
+                result = server.api({'action': 'list'})
+                self.assertNotIn('phoneRoute', result)
+                self.assertNotIn('phoneLocal', result)
+
+    def test_terminal_input_activity_requires_owner_and_updates_window(self):
+        with self.assertRaises(ValueError):
+            server.api(dict(action='input-activity', token='wrong', id=self.first['id']))
+        self.call('input-activity')
+        self.assertGreaterEqual(server.windows()[0]['lastActivity'], int(time.time()) - 1)
+
+    def test_new_tab_starts_with_current_activity_and_navigation_does_not_change_it(self):
+        first = self.first['id']
+        before = time.time() - .5
+        server.tmux('set-option', '-w', '-t', first, '@slon_input_activity', str(before))
+        with patch.object(server, 'sync_graphical_environment'), \
+             patch.object(server, 'terminal_activity', return_value={}), \
+             patch.object(server, 'codex_activity', return_value={}):
+            created = self.call('new')['id']
+            rows = {row['id']: row for row in server.windows()}
+            timestamp = rows[created]['lastActivity']
+            self.assertGreater(timestamp, rows[first]['lastActivity'])
+            self.assertGreaterEqual(timestamp, before + .5)
+            server.api(dict(action='select', token='test-owner', id=first))
+            server.api(dict(action='select', token='test-owner', id=created))
+            self.assertEqual(next(row['lastActivity'] for row in server.windows() if row['id'] == created), timestamp)
+
     def test_preview_cancel_restores_window_and_commit_updates_recent(self):
         first = self.first['id']
         second = server.tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', 'projects:')
-        hook = Path(server.__file__).resolve().parents[1] / 'desktop/ack-notification.py'
+        hook = Path(server.__file__).resolve().parent / 'ack-notification.py'
         server.tmux('set-hook', '-t', server.SESSION, 'session-window-changed',
                     f'''run-shell "{hook} '#{{session_id}}' '#{{window_id}}' '#{{socket_path}}'"''')
         server.option('@agent_recent_windows', json.dumps([first]))
@@ -80,7 +254,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(next(r['id'] for r in server.windows() if r['active']), second)
 
     def test_visit_history_is_shared_with_desktop_switches(self):
-        hook = Path(server.__file__).resolve().parents[1] / 'desktop/ack-notification.py'
+        hook = Path(server.__file__).resolve().parent / 'ack-notification.py'
         server.tmux('set-hook', '-t', server.SESSION, 'session-window-changed',
                     f"""run-shell "{hook} '#{{session_id}}' '#{{window_id}}' '#{{socket_path}}'" """.strip())
         first = self.first['id']
@@ -282,7 +456,7 @@ class ServerTest(unittest.TestCase):
         calls = []
 
         def run(args, **kwargs):
-            if len(args) > 1 and args[1].endswith('desktop/memory.py'):
+            if len(args) > 1 and args[1].endswith('server/memory.py'):
                 calls.append((args, kwargs['env']['TMUX']))
                 return subprocess.CompletedProcess(args, 0, '', '')
             return original(args, **kwargs)
@@ -406,73 +580,6 @@ class ServerTest(unittest.TestCase):
                 process.kill()
                 process.wait()
             os.close(master)
-
-    def test_persistent_desktop_and_independent_watch_survive_handoffs(self):
-        server.option('@slon_owner', '')
-        env = dict(os.environ, SLON_SOCKET=server.SOCKET, SLON_SESSION='projects', TERM='xterm-256color')
-        env.pop('SSH_ORIGINAL_COMMAND', None)
-        script = str(Path(__file__).parents[1] / 'server/slon.py')
-        fds, processes = [], []
-        def launch(args, columns):
-            master, slave = pty.openpty()
-            termios.tcsetwinsize(slave, (35, columns))
-            fds.extend([master, slave])
-            process = subprocess.Popen(['python3', script, *args], stdin=slave,
-                stdout=slave, stderr=slave, env=env, start_new_session=True)
-            processes.append(process)
-            return process, master
-        def until(predicate):
-            deadline = time.monotonic() + 6
-            while time.monotonic() < deadline:
-                if predicate(): return
-                time.sleep(.05)
-            self.fail('Timed out waiting for ownership transition')
-        watch = subprocess.Popen(['python3', script, 'watch'], stdout=subprocess.PIPE,
-                                 stderr=subprocess.PIPE, env=env)
-        processes.append(watch)
-        try:
-            desktop, keyboard = launch(['desktop'], columns=160)
-            until(lambda: server.option('@slon_device') == 'desktop' and bool(server.tmux('list-clients')))
-            pane = server.tmux('split-window', '-d', '-h', '-l', '38', '-P', '-F', '#{pane_id}',
-                               'sleep 120 # render sidebar')
-            server.tmux('set-option', '-g', '@tabby_sidebar_width', '38')
-            mobile, _ = launch(['terminal', 'test-mobile-owner-handoff'], columns=32)
-            until(lambda: server.option('@slon_owner') == 'test-mobile-owner-handoff')
-            until(lambda: len(server.tmux('list-clients').splitlines()) == 1)
-            self.assertIsNone(desktop.poll())
-            self.assertIsNone(watch.poll())
-            output = bytearray()
-            def waiting_for_mouse():
-                if select.select([keyboard], [], [], 0)[0]:
-                    output.extend(os.read(keyboard, 4096))
-                return b'\x1b[?1000h\x1b[?1006h' in output
-            until(waiting_for_mouse)
-            server.tmux('set-option', '-g', '@tabby_sidebar_width', '12')
-            server.tmux('set-option', '-g', '@tabby_sidebar_width_desktop', '12')
-            os.write(keyboard, b'q\x03')
-            os.write(keyboard, b'\x1b[<64;80;20M')  # Scroll up.
-            time.sleep(.15)
-            self.assertEqual(server.option('@slon_owner'), 'test-mobile-owner-handoff')
-            os.write(keyboard, b'\x1b[<0;80;')
-            time.sleep(.05)
-            os.write(keyboard, b'20M')
-            until(lambda: server.option('@slon_device') == 'desktop')
-            mobile.wait(timeout=6)
-            self.assertIsNone(desktop.poll())
-            self.assertIsNone(watch.poll())
-            self.assertTrue(server.windows())
-            until(lambda: not server.option('@slon_sidebar_width'))
-            self.assertEqual(server.tmux('show-options', '-gqv', '@tabby_sidebar_width_desktop'), '38')
-            self.assertEqual(server.tmux('display-message', '-p', '-t', pane, '#{pane_width}'), '38')
-        finally:
-            for process in processes:
-                if process.poll() is None:
-                    process.terminate()
-                    try: process.wait(timeout=6)
-                    except subprocess.TimeoutExpired: process.kill(); process.wait()
-            for fd in fds: os.close(fd)
-            watch.stdout.close()
-            watch.stderr.close()
 
     def test_desktop_can_take_back_control(self):
         server.option('@slon_owner', '')

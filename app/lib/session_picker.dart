@@ -50,7 +50,7 @@ class _SessionPickerState extends State<SessionPicker> {
       child: SizedBox(width: 650, child: Padding(
         padding: const EdgeInsets.all(20), child: Column(mainAxisSize: MainAxisSize.min, children: [
           Row(children: [const Expanded(child: Text('Поиск и последние вкладки', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600))),
-            IconButton(tooltip: 'Закрыть', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))]),
+            IconButton(tooltip: 'Закрыть (Esc)', onPressed: () => Navigator.pop(context), icon: const Icon(Icons.close))]),
           const SizedBox(height: 8),
           Focus(onKeyEvent: (_, event) {
             if (event is! KeyDownEvent && event is! KeyRepeatEvent) return KeyEventResult.ignored;

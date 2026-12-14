@@ -1,5 +1,7 @@
 import 'package:flutter/gestures.dart';
 import 'package:flutter/widgets.dart';
+import 'package:flutter/services.dart';
+import 'package:xterm/src/core/mouse/mode.dart';
 import 'package:xterm/src/core/mouse/button.dart';
 import 'package:xterm/src/core/mouse/button_state.dart';
 import 'package:xterm/src/terminal_view.dart';
@@ -56,6 +58,8 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
   RenderTerminal get renderTerminal => terminalView.renderTerminal;
 
   DragStartDetails? _lastDragStartDetails;
+  Offset? _lastDragPosition;
+  bool _reportDrag = false;
 
   LongPressStartDetails? _lastLongPressStartDetails;
 
@@ -75,12 +79,14 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
       // onLongPressUp: onLongPressUp,
       onDragStart: onDragStart,
       onDragUpdate: onDragUpdate,
+      onDragEnd: onDragEnd,
       onDoubleTapDown: onDoubleTapDown,
     );
   }
 
   bool get _shouldSendTapEvent =>
       !widget.readOnly &&
+      !HardwareKeyboard.instance.isShiftPressed &&
       widget.terminalController.shouldSendPointerInput(PointerInput.tap);
 
   void _tapDown(
@@ -176,16 +182,31 @@ class _TerminalGestureHandlerState extends State<TerminalGestureHandler> {
 
   void onDragStart(DragStartDetails details) {
     _lastDragStartDetails = details;
-
-    details.kind == PointerDeviceKind.mouse
-        ? renderTerminal.selectCharacters(details.localPosition)
-        : renderTerminal.selectWord(details.localPosition);
+    _lastDragPosition = details.localPosition;
+    final mode = terminalView.widget.terminal.mouseMode;
+    _reportDrag = details.kind == PointerDeviceKind.mouse && !widget.readOnly &&
+        !HardwareKeyboard.instance.isShiftPressed &&
+        (mode == MouseMode.upDownScrollDrag || mode == MouseMode.upDownScrollMove);
+    if (_reportDrag) {
+      renderTerminal.mouseEvent(TerminalMouseButton.left, TerminalMouseButtonState.down, details.localPosition);
+    } else {
+      renderTerminal.selectCharacters(details.localPosition);
+    }
   }
 
   void onDragUpdate(DragUpdateDetails details) {
-    renderTerminal.selectCharacters(
-      _lastDragStartDetails!.localPosition,
-      details.localPosition,
-    );
+    _lastDragPosition = details.localPosition;
+    if (_reportDrag) {
+      renderTerminal.mouseEvent(TerminalMouseButton.left, TerminalMouseButtonState.move, details.localPosition);
+    } else {
+      renderTerminal.selectCharacters(_lastDragStartDetails!.localPosition, details.localPosition);
+    }
+  }
+
+  void onDragEnd(DragEndDetails details) {
+    if (_reportDrag && _lastDragPosition != null) {
+      renderTerminal.mouseEvent(TerminalMouseButton.left, TerminalMouseButtonState.up, _lastDragPosition!);
+    }
+    _reportDrag = false;
   }
 }

@@ -7,10 +7,13 @@ void main() {
     await tester.pumpWidget(const SlonApp());
     await tester.pump();
     expect(find.text('Твои агенты. Всегда рядом.'), findsNothing);
-    expect(find.text('Настроить SSH'), findsOneWidget);
-    await tester.tap(find.text('Настроить SSH'));
+    expect(find.text('Подключить компьютер'), findsOneWidget);
+    await tester.tap(find.text('Подключить компьютер'));
     await tester.pumpAndSettle();
     expect(find.text('Подключение'), findsOneWidget);
+    final localAddress = tester.widget<TextField>(find.widgetWithText(
+      TextField, 'Локальный адрес ноутбука (пусто — только сервер)'));
+    expect(localAddress.controller!.text, isEmpty);
     await tester.scrollUntilVisible(
       find.text('Сохранить'),
       250,

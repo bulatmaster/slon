@@ -869,6 +869,30 @@ groups:
         icon: ""
         active_indicator_bg: '#8fbd89'
       working_dir: /home/bulat/Projects/sergei_golovkin/hh_calls
+    - name: sergei_golovkin/server
+      pattern: ""
+      theme:
+        bg: '#383838'
+        fg: '#dedede'
+        active_bg: ""
+        active_fg: ""
+        inactive_bg: ""
+        inactive_fg: ""
+        icon: ""
+        active_indicator_bg: '#8fbd89'
+      working_dir: /home/bulat/Projects/sergei_golovkin/server
+    - name: dictate
+      pattern: ""
+      theme:
+        bg: '#383838'
+        fg: '#dedede'
+        active_bg: ""
+        active_fg: ""
+        inactive_bg: ""
+        inactive_fg: ""
+        icon: ""
+        active_indicator_bg: '#8fbd89'
+      working_dir: /home/bulat/Projects/dictate
 bindings:
     toggle_sidebar: ""
     next_tab: ""

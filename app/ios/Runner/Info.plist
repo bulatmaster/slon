@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSCameraUsageDescription</key>
+	<string>Камера нужна для сканирования QR-кода подключения SLON.</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>SLON подключается к вашему компьютеру в локальной сети.</string>
 	<key>NSMicrophoneUsageDescription</key>

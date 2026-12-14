@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../desktop/gnome-extension" && pwd)"
+if [[ "${XDG_CURRENT_DESKTOP:-}" != *GNOME* ]] || ! command -v gnome-extensions >/dev/null; then
+  exit 0
+fi
+bundle_dir="$(mktemp -d)"
+trap 'rm -rf "$bundle_dir"' EXIT
+installed_dir="${XDG_DATA_HOME:-$HOME/.local/share}/gnome-shell/extensions/window-state@slon.local"
+if ! cmp -s "$source_dir/extension.js" "$installed_dir/extension.js" ||
+   ! cmp -s "$source_dir/metadata.json" "$installed_dir/metadata.json"; then
+  gnome-extensions pack --force --out-dir "$bundle_dir" "$source_dir"
+  gnome-extensions install --force "$bundle_dir/window-state@slon.local.shell-extension.zip"
+fi
+python3 - <<'PY'
+import ast
+import subprocess
+uuid = 'window-state@slon.local'
+value = subprocess.check_output(['gsettings', 'get', 'org.gnome.shell', 'enabled-extensions'], text=True)
+enabled = ast.literal_eval(value.strip())
+if uuid not in enabled:
+    enabled.append(uuid)
+    subprocess.run(['gsettings', 'set', 'org.gnome.shell', 'enabled-extensions', repr(enabled)], check=True)
+PY
+printf 'GNOME window restoration extension installed. New extensions may start after the next login.\n'

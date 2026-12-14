@@ -12,15 +12,38 @@ import 'package:xterm/xterm.dart';
 import 'connection.dart';
 import 'local_connection.dart';
 import 'dictation.dart';
+import 'interaction_styles.dart';
 import 'quick_keys.dart';
 import 'recorded_dictation.dart';
 import 'terminal_ime.dart';
 import 'terminal_links.dart';
 import 'session_groups.dart';
 import 'session_picker.dart';
+import 'pairing_screen.dart';
+import 'desktop_pairing.dart';
+import 'desktop_relay.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
+ThemeData slonTheme() => ThemeData(
+  brightness: Brightness.dark,
+  scaffoldBackgroundColor: background,
+  colorScheme: ColorScheme.fromSeed(seedColor: green, brightness: Brightness.dark, surface: background),
+  hoverColor: const Color(0x664a8149),
+  focusColor: const Color(0x99589155),
+  filledButtonTheme: FilledButtonThemeData(style: interactionStyle(filled: true)),
+  elevatedButtonTheme: ElevatedButtonThemeData(style: interactionStyle()),
+  outlinedButtonTheme: OutlinedButtonThemeData(style: interactionStyle()),
+  textButtonTheme: TextButtonThemeData(style: interactionStyle()),
+  iconButtonTheme: IconButtonThemeData(style: interactionStyle()),
+  appBarTheme: const AppBarTheme(backgroundColor: background, surfaceTintColor: Colors.transparent),
+  inputDecorationTheme: InputDecorationTheme(
+    filled: true,
+    fillColor: const Color(0xff252826),
+    border: OutlineInputBorder(borderRadius: BorderRadius.circular(16), borderSide: BorderSide.none),
+  ),
+);
+
 const tagColors = <String, (String, Color)>{
   'red': ('Красный', Color(0xffff453a)),
   'orange': ('Оранжевый', Color(0xffff9f0a)),
@@ -39,27 +62,7 @@ class SlonApp extends StatelessWidget {
   Widget build(BuildContext context) => MaterialApp(
     title: 'SLON',
     debugShowCheckedModeBanner: false,
-    theme: ThemeData(
-      brightness: Brightness.dark,
-      scaffoldBackgroundColor: background,
-      colorScheme: ColorScheme.fromSeed(
-        seedColor: green,
-        brightness: Brightness.dark,
-        surface: background,
-      ),
-      appBarTheme: const AppBarTheme(
-        backgroundColor: background,
-        surfaceTintColor: Colors.transparent,
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: const Color(0xff252826),
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide.none,
-        ),
-      ),
-    ),
+    theme: slonTheme(),
     home: const Workspace(),
   );
 }
@@ -93,7 +96,26 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   bool insertingDictation = false;
   bool _autoConnectAttempted = false;
   bool _keepConnectionInBackground = false;
+  bool _returningControl = false;
+  int? _returnPointer;
+  Offset? _returnPointerStart;
   final composerScroll = ScrollController();
+
+  Future<void> returnControl() async {
+    if (_returningControl || !connection.connected || connection.controlling ||
+        connection.busy || connection.takingControl) {
+      return;
+    }
+    _returningControl = true;
+    try {
+      await connection.takeControl();
+      if (mounted && connection.controlling) terminalFocus.requestFocus();
+    } catch (error) {
+      if (mounted) notice('$error');
+    } finally {
+      _returningControl = false;
+    }
+  }
 
   void saveDraft() {
     draftEdited = true;
@@ -138,13 +160,30 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   bool groupByActivity = false;
   bool groupingEdited = false;
   Future<void> groupingWrites = Future<void>.value();
+  Future<void> desktopPreferenceWrites = Future<void>.value();
+  Future<void> keyboardSwitches = Future<void>.value();
+  int keyboardSwitchSerial = 0;
   bool pickerOpen = false;
   final quickModifiers = <QuickModifier>{};
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      connection.terminal.onPrivateOSC = (code, args) {
+        if (code != '52' || args.length < 2 || args[1] == '?' || args[1].length > 1400000) return;
+        try {
+          final value = utf8.decode(base64.decode(base64.normalize(args[1])));
+          unawaited(Clipboard.setData(ClipboardData(text: value)));
+        } on FormatException {
+          // Ignore malformed terminal clipboard requests.
+        }
+      };
+    }
     HardwareKeyboard.instance.addHandler(globalShortcut);
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      desktopChannel.setMethodCallHandler(handleDesktopMethod);
+    }
     if (Platform.isAndroid || Platform.isIOS) {
       terminalIme = TerminalIme(
         terminal: connection.terminal,
@@ -191,20 +230,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     connection.addListener(changed);
     lastSidebarActiveId = connection.current?['id'] as String?;
     revealActiveInSidebar();
-    SlonConnection.storage.read(key: 'sidebar-grouping').then((value) {
-      if (mounted && !groupingEdited) {
-        setState(() => groupByActivity = value == 'activity');
-        revealActiveInSidebar();
-      }
-    }).catchError((Object _) {});
     if (connection is LocalConnection) {
-      desktopPreferences.readAsString().then((text) {
-        final data = jsonDecode(text);
-        if (mounted) { setState(() {
-          fontSize = ((data['fontSize'] as num?)?.toDouble() ?? 15).clamp(8, 28);
-          desktopSidebar = data['sidebar'] != false;
-        }); }
-        if (mounted && desktopSidebar) revealActiveInSidebar();
+      unawaited(loadDesktopPreferences());
+    } else {
+      SlonConnection.storage.read(key: 'sidebar-grouping').then((value) {
+        if (mounted && !groupingEdited) {
+          setState(() => groupByActivity = value == 'activity');
+          revealActiveInSidebar();
+        }
       }).catchError((Object _) {});
     }
     connection
@@ -260,6 +293,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (!connection.controlling) {
       terminalIme?.close();
       quickModifiers.clear();
+      scaffold.currentState?.closeDrawer();
     }
     syncConnectionService();
     final activeId = connection.connected ? (connection.current?['id'] as String?) : null;
@@ -398,8 +432,51 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       return;
     }
     final cell = render.getCellOffset(render.globalToLocal(event.position));
-    final url = terminalLinkAt(connection.terminal, cell);
+    var url = terminalLinkAt(connection.terminal, cell,
+        allowLocalFiles: defaultTargetPlatform == TargetPlatform.linux && connection is LocalConnection);
+    var unresolvedLabel = false;
+    if (url == null && defaultTargetPlatform == TargetPlatform.linux && connection is LocalConnection) {
+      final label = terminalLinkLabelAt(connection.terminal, cell);
+      final current = connection.current;
+      final pane = current?['pane'], window = current?['id'];
+      if (label != null && pane is String && window is String) {
+        unresolvedLabel = true;
+        try {
+          final local = connection as LocalConnection;
+          final process = await Process.start('/usr/bin/python3', ['${local.root}/server/codex_links.py'])
+              .timeout(const Duration(seconds: 2));
+          String output;
+          try {
+            process.stdin.writeln(jsonEncode({'pane': pane, 'label': label}));
+            await process.stdin.close();
+            unawaited(process.stderr.drain<void>());
+            output = await utf8.decoder.bind(process.stdout).join().timeout(const Duration(seconds: 2));
+            if (await process.exitCode.timeout(const Duration(seconds: 2)) != 0) {
+              throw const FormatException('Link resolver failed');
+            }
+          } finally {
+            process.kill();
+          }
+          if (!mounted || !connection.controlling || connection.current?['id'] != window ||
+              connection.current?['pane'] != pane || ModalRoute.of(context)?.isCurrent != true) {
+            return;
+          }
+          final response = jsonDecode(output);
+          final candidate = response is Map && response['uri'] is String ? Uri.tryParse(response['uri'] as String) : null;
+          if (candidate != null && ((candidate.scheme == 'file' &&
+              (candidate.host.isEmpty || candidate.host == 'localhost') && candidate.path.startsWith('/') &&
+              !candidate.hasQuery && !candidate.hasFragment) ||
+              ((candidate.scheme == 'http' || candidate.scheme == 'https') && candidate.host.isNotEmpty))) {
+            url = candidate;
+          }
+        } catch (_) {
+          // Codex is optional; a changed or unavailable database only disables
+          // resolution of labels that did not carry an actual terminal URL.
+        }
+      }
+    }
     if (url == null) {
+      if (unresolvedLabel && mounted) notice('Не удалось определить адрес ссылки');
       if (defaultTargetPlatform == TargetPlatform.linux) { terminalFocus.requestFocus(); return; }
       openTerminalKeyboard();
       return;
@@ -417,6 +494,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     HardwareKeyboard.instance.removeHandler(globalShortcut);
+    if (defaultTargetPlatform == TargetPlatform.linux) {
+      desktopChannel.setMethodCallHandler(null);
+    }
     terminalFocus.removeListener(terminalFocusChanged);
     terminalIme?.close();
     terminalFocus.dispose();
@@ -455,6 +535,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (action == 'select' && id != null) connection.showActiveWindow(id);
     try {
       await connection.act(action, id: id, name: name);
+      if (action == 'new' && mounted && connection.connected && connection.controlling) {
+        if (defaultTargetPlatform != TargetPlatform.linux) scaffold.currentState?.closeDrawer();
+        terminalFocus.requestFocus();
+      }
     } catch (e) {
       if (action == 'select' && id != null && previous != null && connection.current?['id'] == id) {
         connection.showActiveWindow(previous);
@@ -465,9 +549,26 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
+  KeyEvent? lastHandledShortcutEvent;
+
   bool globalShortcut(KeyEvent event) {
+    if (identical(lastHandledShortcutEvent, event)) return true;
+    final handled = handleGlobalShortcut(event);
+    if (handled) lastHandledShortcutEvent = event;
+    return handled;
+  }
+
+  bool handleGlobalShortcut(KeyEvent event) {
     final keyboard = HardwareKeyboard.instance;
-    if (defaultTargetPlatform != TargetPlatform.linux || !connection.connected ||
+    if (defaultTargetPlatform == TargetPlatform.linux && connection.connected &&
+        !connection.controlling && !connection.busy && !connection.takingControl &&
+        ModalRoute.of(context)?.isCurrent == true && event is KeyDownEvent &&
+        (event.logicalKey == LogicalKeyboardKey.enter || event.logicalKey == LogicalKeyboardKey.numpadEnter) &&
+        !keyboard.isControlPressed && !keyboard.isAltPressed && !keyboard.isMetaPressed && !keyboard.isShiftPressed) {
+      unawaited(returnControl());
+      return true;
+    }
+    if (defaultTargetPlatform != TargetPlatform.linux || !connection.connected || !connection.controlling ||
         pickerOpen || ModalRoute.of(context)?.isCurrent != true ||
         (event is! KeyDownEvent && event is! KeyRepeatEvent) || keyboard.isMetaPressed) {
       return false;
@@ -476,7 +577,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final alt = keyboard.isAltPressed, physical = event.physicalKey;
     final down = event is KeyDownEvent;
     if (ctrl && shift && !alt) {
-      if (physical == PhysicalKeyboardKey.keyP) {
+      if (physical == PhysicalKeyboardKey.keyE) {
         if (down) unawaited(openSessionPicker());
         return true;
       }
@@ -502,6 +603,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       setState(() => fontSize = zoomReset ? 15 : (fontSize + (zoomOut ? -1 : 1)).clamp(8, 28));
       return true;
     }
+    if (ctrl && !alt && event.logicalKey == LogicalKeyboardKey.tab) {
+      switchTabInSidebarOrder(shift ? -1 : 1);
+      return true;
+    }
+    if (!ctrl && !alt && !shift && event.logicalKey == LogicalKeyboardKey.f2) {
+      final row = connection.current;
+      if (down && row != null) unawaited(edit(row, 'rename'));
+      return true;
+    }
     if (alt && !ctrl && !shift &&
         (event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight)) {
       if (down) unawaited(navigateHistory(event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1));
@@ -512,8 +622,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (ctrl && event.logicalKey == LogicalKeyboardKey.tab) {
       sequence = alt ? (shift ? '\x1b[18;5~' : '\x1b[19;5~')
           : (shift ? '\x1b[1;5Q' : '\x1b[1;5P');
-    } else if (!ctrl && !alt && !shift && event.logicalKey == LogicalKeyboardKey.f2) {
-      sequence = '\x1b[15;5~';
     } else if (alt && !shift) {
       const digits = [PhysicalKeyboardKey.digit1, PhysicalKeyboardKey.digit2,
         PhysicalKeyboardKey.digit3, PhysicalKeyboardKey.digit4, PhysicalKeyboardKey.digit5,
@@ -530,6 +638,32 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (sequence == null) return false;
     connection.key(sequence);
     return true;
+  }
+
+  void switchTabInSidebarOrder(int direction) {
+    final rows = groupByActivity
+        ? activityGroups(connection.windows).values.expand((group) => group).toList()
+        : projectGroups(connection.windows).values.expand((group) => group).toList();
+    if (rows.isEmpty) return;
+    final index = rows.indexWhere((row) => row['id'] == connection.current?['id']);
+    final next = index < 0 ? 0 : (index + direction + rows.length) % rows.length;
+    final id = rows[next]['id'] as String;
+    connection.keyboardTarget = id;
+    connection.showActiveWindow(id);
+    final serial = ++keyboardSwitchSerial;
+    keyboardSwitches = keyboardSwitches.then((_) async {
+      try {
+        if (!connection.controlling) await connection.takeControl();
+        await connection.command('select', id: id);
+      } catch (error) {
+        if (mounted) notice('$error');
+      } finally {
+        if (serial == keyboardSwitchSerial) {
+          connection.keyboardTarget = null;
+          try { await connection.refresh(); } catch (_) {}
+        }
+      }
+    });
   }
 
   Future<void> openSessionPicker() async {
@@ -598,9 +732,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void setGrouping(bool activity) {
     setState(() { groupingEdited = true; groupByActivity = activity; });
     revealActiveInSidebar();
-    groupingWrites = groupingWrites.then((_) => SlonConnection.storage.write(
-      key: 'sidebar-grouping', value: activity ? 'activity' : 'projects',
-    )).catchError((Object _) { if (mounted) notice('Не удалось сохранить режим списка'); });
+    groupingWrites = groupingWrites.then((_) => connection is LocalConnection
+        ? saveDesktopPreferences()
+        : SlonConnection.storage.write(key: 'sidebar-grouping', value: activity ? 'activity' : 'projects'))
+        .catchError((Object _) { if (mounted) notice('Не удалось сохранить режим списка'); });
   }
 
   void toggleDesktopSidebar() {
@@ -669,7 +804,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           ],
         ),
       );
-      if (yes == true) await act('close', id: row['id']);
+      if (yes == true) {
+        final ordered = (groupByActivity
+            ? activityGroups(connection.windows)
+            : projectGroups(connection.windows)).values.expand((group) => group).toList();
+        final index = ordered.indexWhere((item) => item['id'] == row['id']);
+        final target = index < 0 || ordered.length < 2 ? null
+            : ordered[index + 1 < ordered.length ? index + 1 : index - 1]['id'] as String?;
+        await act('close', id: row['id'], name: target);
+      }
     }
   }
 
@@ -685,9 +828,16 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ),
       ),
       const PopupMenuItem(value: 'tag', child: Text('Цвет метки')),
-      const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-      const PopupMenuItem(value: 'close', child: Text('Закрыть вкладку')),
+      PopupMenuItem(value: 'rename', child: shortcutMenuLabel('Переименовать', 'F2')),
+      PopupMenuItem(value: 'close', child: shortcutMenuLabel('Закрыть вкладку', 'Ctrl+Shift+W')),
     ],
+  );
+
+  Widget shortcutMenuLabel(String title, String shortcut) => Row(
+    mainAxisSize: MainAxisSize.min,
+    children: [Flexible(child: Text(title)), if (defaultTargetPlatform == TargetPlatform.linux && shortcut.isNotEmpty) ...[
+      const SizedBox(width: 8), Text(shortcut, style: const TextStyle(color: Colors.white54, fontSize: 11)),
+    ]],
   );
 
   Future<void> contextMenu(Map<String, dynamic> row) async {
@@ -746,8 +896,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         PopupMenuItem(enabled: false, child: Text('${row['title']}', maxLines: 1, overflow: TextOverflow.ellipsis)),
         PopupMenuItem(value: 'memory', child: Text(row['sleeping'] == true ? 'Вернуть в память' : 'Выгрузить из памяти')),
         const PopupMenuItem(value: 'tag', child: Text('Цвет метки')),
-        const PopupMenuItem(value: 'rename', child: Text('Переименовать')),
-        const PopupMenuItem(value: 'close', child: Text('Закрыть вкладку')),
+        PopupMenuItem(value: 'rename', child: shortcutMenuLabel('Переименовать', row['active'] == true ? 'F2' : '')),
+        PopupMenuItem(value: 'close', child: shortcutMenuLabel('Закрыть вкладку', row['active'] == true ? 'Ctrl+Shift+W' : '')),
       ]);
     if (action != null && mounted) await edit(row, action);
   }
@@ -964,20 +1114,14 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     );
   }
 
+  static const desktopHeaderHeight = 44.0;
+
   Widget drawer() {
     final chronological = activityGroups(connection.windows.where(
       (row) => '${row['title']} ${row['group']}'.toLowerCase().contains(query),
     ).toList());
-    final groups = <String, List<Map<String, dynamic>>>{};
-    for (final row in connection.windows) {
-      groups.putIfAbsent(row['group'], () => []).add(row);
-    }
-    final names = groups.keys.toList()
-      ..sort(
-        (a, b) => '${groups[a]!.first['path']}'.compareTo(
-          '${groups[b]!.first['path']}',
-        ),
-      );
+    final groups = projectGroups(connection.windows);
+    final names = groups.keys;
     return Drawer(
       width: 340,
       backgroundColor: const Color(0xff202321),
@@ -985,7 +1129,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         child: Column(
           children: [
             Padding(
-              padding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
+              padding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
               child: Row(
                 children: [
                   const Text(
@@ -1021,7 +1165,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   const SizedBox(width: 4),
                   IconButton(
                     visualDensity: VisualDensity.compact,
-                    tooltip: 'Новая вкладка',
+                    constraints: const BoxConstraints(minWidth: 34, minHeight: 34),
+                    padding: EdgeInsets.zero,
+                    tooltip: defaultTargetPlatform == TargetPlatform.linux
+                        ? 'Новая вкладка (Ctrl+Shift+T)' : 'Новая вкладка',
                     onPressed: connection.connected ? () => act('new') : null,
                     icon: const Icon(Icons.add),
                   ),
@@ -1097,11 +1244,47 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   File get desktopPreferences => File('${Platform.environment['HOME']}/.config/slon/desktop.json');
-  Future<void> saveDesktopPreferences() async {
-    await desktopPreferences.parent.create(recursive: true);
-    await desktopPreferences.writeAsString(jsonEncode({'fontSize': fontSize, 'sidebar': desktopSidebar}));
+  Future<void> loadDesktopPreferences() async {
+    Map<String, dynamic> data = {};
+    try {
+      final parsed = jsonDecode(await desktopPreferences.readAsString());
+      if (parsed is Map<String, dynamic>) data = parsed;
+    } catch (_) {}
+    var grouping = data['grouping'];
+    if (grouping != 'activity' && grouping != 'projects') {
+      grouping = await (connection as LocalConnection).readLegacyGrouping();
+    }
+    if (!mounted) return;
+    final storedFont = data['fontSize'];
+    setState(() {
+      fontSize = (storedFont is num ? storedFont.toDouble() : 15.0).clamp(8, 28);
+      desktopSidebar = data['sidebar'] != false;
+      if (!groupingEdited) groupByActivity = grouping == 'activity';
+    });
+    if (desktopSidebar) revealActiveInSidebar();
+    if (!groupingEdited && (grouping == 'activity' || grouping == 'projects') && data['grouping'] != grouping) {
+      try { await saveDesktopPreferences(); } catch (_) {}
+    }
+  }
+
+  Future<void> saveDesktopPreferences() {
+    final value = jsonEncode({'fontSize': fontSize, 'sidebar': desktopSidebar,
+      'grouping': groupByActivity ? 'activity' : 'projects'});
+    final write = desktopPreferenceWrites.then((_) async {
+      await desktopPreferences.parent.create(recursive: true);
+      final temp = File('${desktopPreferences.path}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp');
+      try {
+        await temp.writeAsString(value, flush: true);
+        await temp.rename(desktopPreferences.path);
+      } finally {
+        if (await temp.exists()) await temp.delete();
+      }
+    });
+    desktopPreferenceWrites = write.catchError((Object _) {});
+    return write;
   }
   Future<void> desktopSettings() async {
+    var devicesRevision = 0;
     await showDialog<void>(context: context, builder: (context) => StatefulBuilder(
       builder: (context, update) => AlertDialog(
         title: const Text('Настройки SLON'),
@@ -1110,13 +1293,35 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           children: [
             const Text('Этот компьютер', style: TextStyle(fontWeight: FontWeight.bold)),
             const SizedBox(height: 8),
-            Text('Локальные сессии · ${connection.connected ? "работают" : "недоступны"}'),
-            const SizedBox(height: 16),
+            DesktopConnectivityStatus(key: ValueKey('status-$devicesRevision'),
+              root: (connection as LocalConnection).root,
+              sessionsConnected: connection.connected,
+              onConfigureRelay: () async {
+                final local = connection as LocalConnection;
+                await showDialog<void>(context: context, builder: (_) => DesktopRelayDialog(root: local.root));
+                if (context.mounted) update(() => devicesRevision++);
+              }),
             const SizedBox(height: 24),
-            Text('Размер шрифта: ${fontSize.round()}'),
+            const Text('Доступ с телефона', style: TextStyle(fontWeight: FontWeight.bold)),
+            const SizedBox(height: 8),
+            const Text('Подключите телефон, чтобы открыть на нём те же сессии.'),
+            const SizedBox(height: 12),
+            FilledButton.icon(
+              icon: const Icon(Icons.qr_code),
+              label: const Text('Подключить телефон'),
+              onPressed: () async {
+                final local = connection as LocalConnection;
+                await showDialog<void>(context: context, builder: (_) => DesktopPairingDialog(root: local.root));
+                if (context.mounted) update(() => devicesRevision++);
+              },
+            ),
+            const SizedBox(height: 16),
+            DesktopDeviceList(key: ValueKey(devicesRevision), root: (connection as LocalConnection).root),
+            const SizedBox(height: 24),
+            Text('Размер шрифта: ${fontSize.round()} (Ctrl+плюс / минус, Ctrl+0)'),
             Slider(value: fontSize.clamp(8, 28), min: 8, max: 28, divisions: 20,
               onChanged: (value) { setState(() => fontSize = value); update(() {}); }),
-            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Боковая панель'),
+            SwitchListTile(contentPadding: EdgeInsets.zero, title: const Text('Боковая панель (Ctrl+Shift+B)'),
               value: desktopSidebar, onChanged: (value) { setState(() => desktopSidebar = value); if (value) revealActiveInSidebar(); update(() {}); }),
             const Divider(),
             const Text('Горячие клавиши', style: TextStyle(fontWeight: FontWeight.bold)),
@@ -1125,6 +1330,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               'Ctrl+V / Ctrl+Shift+V / Shift+Insert - вставка\n'
               'Ctrl+Tab / Ctrl+Shift+Tab - вкладки\n'
               'Ctrl+Shift+T - новая вкладка\nCtrl+Shift+W - закрыть вкладку\n'
+              'F2 - переименовать вкладку\n'
+              'Ctrl+Shift+E - поиск и последние вкладки\n'
               'Ctrl+Shift+B - боковая панель\nAlt+← / → - история\n'
               'Ctrl+плюс / минус - размер шрифта\nCtrl+0 - сброс размера'),
           ],
@@ -1325,6 +1532,31 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   static const desktopChannel = MethodChannel('slon/desktop');
+  Future<void> handleDesktopMethod(MethodCall call) async {
+    if (call.method != 'dropFiles' || !mounted || !connection.connected ||
+        !connection.controlling || ModalRoute.of(context)?.isCurrent != true) {
+      return;
+    }
+    final args = call.arguments;
+    if (args is! Map || args['x'] is! num || args['y'] is! num || args['paths'] is! List) {
+      return;
+    }
+    final x = (args['x'] as num).toDouble(), y = (args['y'] as num).toDouble();
+    if (!x.isFinite || !y.isFinite) return;
+    final render = terminalView.currentState?.renderTerminal;
+    if (render == null || !render.attached || !render.hasSize ||
+        !render.size.contains(render.globalToLocal(Offset(x, y)))) {
+      return;
+    }
+    final paths = (args['paths'] as List).whereType<String>()
+        .where((path) => path.startsWith('/') && !path.contains('\u0000')).take(100).toList();
+    if (paths.isEmpty) return;
+    // POSIX shell quoting preserves spaces, quotes and metacharacters. Paste
+    // through xterm so bracketed-paste applications receive their usual input.
+    final text = paths.map((path) => "'${path.replaceAll("'", "'\\''")}'").join(' ');
+    terminalFocus.requestFocus();
+    connection.send(text);
+  }
   bool pastingDesktop = false;
   Future<void> pasteDesktop() async {
     if (pastingDesktop || !connection.controlling) return;
@@ -1352,6 +1584,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   KeyEventResult terminalKeyEvent(FocusNode node, KeyEvent event) {
     if (terminalIme?.isComposing == true) {
       return KeyEventResult.skipRemainingHandlers;
+    }
+    if (defaultTargetPlatform == TargetPlatform.linux && globalShortcut(event)) {
+      return KeyEventResult.handled;
     }
     if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
       return KeyEventResult.ignored;
@@ -1410,9 +1645,24 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final pending = connection.busy || connection.takingControl;
     return SingleChildScrollView(
       padding: const EdgeInsets.all(24),
-      child: Column(
+      child: Material(
+        color: const Color(0xff282c29),
+        borderRadius: BorderRadius.circular(16),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (connection.connected && !pending) ...[
+            const Icon(Icons.phonelink_ring, size: 44, color: green),
+            const SizedBox(height: 12),
+            const Text('Управление на другом устройстве',
+              textAlign: TextAlign.center, style: TextStyle(fontSize: 18, fontWeight: FontWeight.w600)),
+            const SizedBox(height: 8),
+            const Text('Верните управление, чтобы продолжить работу здесь.',
+              textAlign: TextAlign.center, style: TextStyle(color: Colors.white70)),
+            const SizedBox(height: 16),
+          ],
           if (!pending &&
               !connection.connected &&
               connection.message.isNotEmpty)
@@ -1428,13 +1678,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             onPressed: pending
                 ? () => connection.disconnect()
                 : connection.connected
-                ? () async {
-                    try {
-                      await connection.takeControl();
-                    } catch (e) {
-                      if (mounted) notice('$e');
-                    }
-                  }
+                ? returnControl
                 : connection.profile == null
                 ? settings
                 : connectTerminal,
@@ -1442,13 +1686,15 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               pending
                   ? 'Отменить'
                   : connection.connected
-                  ? 'Открыть терминал'
+                  ? 'Вернуть управление'
                   : connection.profile == null
-                  ? 'Настроить SSH'
+                  ? 'Подключить компьютер'
                   : 'Подключиться',
             ),
           ),
         ],
+          ),
+        ),
       ),
     );
   }
@@ -1562,12 +1808,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             ),
             const Spacer(),
             IconButton.filledTonal(
-              style: IconButton.styleFrom(
+              style: withInteractionStyle(IconButton.styleFrom(
                 minimumSize: const Size(56, 56),
                 maximumSize: const Size(56, 56),
                 backgroundColor: voice.busy ? green : const Color(0xff303431),
                 foregroundColor: voice.busy ? background : Colors.white70,
-              ),
+              )),
               iconSize: 32,
               tooltip: voice.listening
                   ? 'Остановить диктовку'
@@ -1606,7 +1852,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final active = connection.current;
+    final active = connection.connected && connection.controlling ? connection.current : null;
     final desktop = defaultTargetPlatform == TargetPlatform.linux;
     final keyboardVisible = MediaQuery.viewInsetsOf(context).bottom > 0;
     if (terminalIme?.isComposing == true) {
@@ -1620,21 +1866,20 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
     final workspace = Scaffold(
       key: scaffold,
-      drawer: desktop || !connection.connected ? null : drawer(),
+      drawer: desktop || !connection.connected || !connection.controlling ? null : drawer(),
       onDrawerChanged: drawerChanged,
       resizeToAvoidBottomInset: true,
       appBar: AppBar(
-        toolbarHeight: desktop ? 44 : null,
+        toolbarHeight: desktop ? desktopHeaderHeight : null,
         leading: desktop ? IconButton(
-          tooltip: 'Боковая панель',
+          tooltip: 'Боковая панель (Ctrl+Shift+B)',
           icon: const Icon(Icons.menu),
-          onPressed: connection.connected
+          onPressed: connection.connected && connection.controlling
               ? toggleDesktopSidebar
               : null,
         ) : null,
         title: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onPanStart: desktop ? (_) => desktopChannel.invokeMethod<void>('drag') : null,
           onDoubleTap: desktop ? () => desktopChannel.invokeMethod<void>('maximize') : null,
           child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1654,30 +1899,39 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ),
         ),
         actions: [
-          if (connection.connected) ...[
+          if (connection.connected && connection.controlling) ...[
             IconButton(
-              tooltip: 'Назад по сессиям',
+              tooltip: desktop ? 'Назад по сессиям (Alt+←)' : 'Назад по сессиям',
               onPressed: !historyNavigating && connection.canNavigateHistory(-1)
                   ? () => navigateHistory(-1)
                   : null,
               icon: const Icon(Icons.arrow_back),
             ),
             IconButton(
-              tooltip: 'Вперёд по сессиям',
+              tooltip: desktop ? 'Вперёд по сессиям (Alt+→)' : 'Вперёд по сессиям',
               onPressed: !historyNavigating && connection.canNavigateHistory(1)
                   ? () => navigateHistory(1)
                   : null,
               icon: const Icon(Icons.arrow_forward),
             ),
           ],
-          if (connection.connected)
+          if (connection.connected && connection.controlling)
             IconButton(
-              tooltip: 'Новая вкладка',
+              tooltip: desktop ? 'Новая вкладка (Ctrl+Shift+T)' : 'Новая вкладка',
               onPressed: () => act('new'),
               icon: const Icon(Icons.add),
             ),
           if (connection.connected && active != null) menu(active),
+          if (!connection.connected)
+            IconButton(
+              tooltip: 'Настройки',
+              onPressed: settings,
+              icon: const Icon(Icons.settings_outlined),
+            ),
           if (desktop) ...[
+            Container(key: const ValueKey('window-controls-divider'),
+              width: 1, height: 24, margin: const EdgeInsets.symmetric(horizontal: 6),
+              color: Colors.white24),
             IconButton(tooltip: 'Свернуть окно', icon: const Icon(Icons.remove),
               onPressed: () => desktopChannel.invokeMethod<void>('minimize')),
             IconButton(tooltip: 'Развернуть окно', icon: const Icon(Icons.crop_square),
@@ -1685,12 +1939,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             IconButton(tooltip: 'Закрыть окно', icon: const Icon(Icons.close),
               onPressed: () => desktopChannel.invokeMethod<void>('close')),
           ],
-          if (!connection.connected)
-            IconButton(
-              tooltip: 'Настройки',
-              onPressed: settings,
-              icon: const Icon(Icons.settings_outlined),
-            ),
         ],
       ),
       body: SafeArea(
@@ -1787,13 +2035,59 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         closeTerminalKeyboard();
         FocusManager.instance.primaryFocus?.unfocus();
       },
-      child: desktop ? Row(children: [
-        if (desktopSidebar && connection.connected)
-          SizedBox(width: 310, child: drawer()),
-        if (desktopSidebar && connection.connected)
-          const VerticalDivider(width: 1),
-        Expanded(child: workspace),
-      ]) : workspace,
+      child: desktop
+          ? Listener(
+              onPointerDown: (event) {
+                if (event.buttons != kPrimaryButton || !connection.connected || connection.controlling ||
+                    ModalRoute.of(context)?.isCurrent != true) {
+                  return;
+                }
+                // Keep the window controls and the adjacent menu independent.
+                if (event.localPosition.dy < desktopHeaderHeight &&
+                    event.localPosition.dx >= MediaQuery.sizeOf(context).width - 210) {
+                  return;
+                }
+                _returnPointer = event.pointer;
+                _returnPointerStart = event.localPosition;
+              },
+              onPointerCancel: (event) {
+                if (_returnPointer == event.pointer) _returnPointer = null;
+              },
+              onPointerUp: (event) {
+                if (_returnPointer != event.pointer) return;
+                _returnPointer = null;
+                final start = _returnPointerStart;
+                if (start != null && (event.localPosition - start).distance < 10) {
+                  unawaited(returnControl());
+                }
+              },
+              child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Row(children: [
+                  if (desktopSidebar && connection.connected && connection.controlling) ...[
+                    SizedBox(width: 310, child: drawer()),
+                    const VerticalDivider(width: 1),
+                  ],
+                  Expanded(child: workspace),
+                ]),
+                // Share pointer events with the buttons underneath. GNOME
+                // takes over only once the pointer starts a drag.
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: desktopHeaderHeight,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.translucent,
+                    excludeFromSemantics: true,
+                    onPanStart: (_) => desktopChannel.invokeMethod<void>('drag'),
+                  ),
+                ),
+              ],
+              ),
+            )
+          : workspace,
     );
   }
 }
@@ -1826,9 +2120,7 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     for (final key in labels.keys) {
       fields[key] = TextEditingController(
         text:
-            '${widget.initial?[key] ?? (key == 'localHost'
-                    ? '192.168.0.100'
-                    : key == 'localPort'
+            '${widget.initial?[key] ?? (key == 'localPort'
                     ? 2222
                     : key == 'port' || key == 'jumpPort'
                     ? 22
@@ -1851,6 +2143,18 @@ class _ConnectionSettingsState extends State<ConnectionSettings> {
     body: ListView(
       padding: const EdgeInsets.all(20),
       children: [
+        if (Platform.isAndroid || Platform.isIOS) ...[
+          FilledButton.icon(
+            icon: const Icon(Icons.qr_code_scanner),
+            label: const Text('Сканировать QR-код'),
+            onPressed: () async {
+              final result = await Navigator.of(context).push<Map<String, dynamic>>(
+                MaterialPageRoute(builder: (_) => const PairingScreen()));
+              if (context.mounted && result != null) Navigator.pop(context, result);
+            },
+          ),
+          const SizedBox(height: 20),
+        ],
         const Text(
           'Ключ хранится в защищённом хранилище телефона. Отпечатки проверяются при каждом подключении.',
           style: TextStyle(color: Colors.white60),

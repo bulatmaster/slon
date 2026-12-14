@@ -2,12 +2,11 @@
 """SLON's restricted SSH endpoint. No network listener and no shell RPC."""
 import base64
 import fcntl
-import select
-import termios
-import tty as tty_module
+import hashlib
 import uuid
 from contextlib import contextmanager
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +21,10 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import visit_history as history
 from chat_activity import codex_activity
+from terminal_activity import terminal_activity
+from session_auth import authorized as ssh_session_authorized
+from session_auth import authenticated_device
+from local_route import local_route
 
 SOCKET = os.environ.get('SLON_SOCKET', 'agent-terminal')
 SESSION = os.environ.get('SLON_SESSION', 'projects')
@@ -32,7 +35,7 @@ TAG_IDS = {'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'}
 FIELDS = ['window_id', 'window_name', 'window_active', '@tabby_group',
           '@tabby_appearance_key', '@agent_attention', '@agent_sleeping',
           '@tabby_name_locked', '@slon_chat_tag', 'pane_id', 'pane_title', 'pane_current_command',
-          'pane_current_path', 'pane_start_command', 'pane_active']
+          'pane_current_path', 'pane_start_command', 'pane_active', '@slon_input_activity']
 
 
 def tmux(*args):
@@ -43,16 +46,90 @@ def tmux(*args):
     return p.stdout.rstrip('\n')
 
 
+def cleanup_legacy_hooks():
+    """Remove only the obsolete SLON TUI attach/detach hooks."""
+    pattern = re.compile(
+        r'^(client-(?:attached|detached)\[\d+\]) run-shell(?: -b)? '
+        r'"(?:/usr/bin/python3|python3) [^"\n]*/desktop/gui/tui_policy\.py '
+        r'(?:attached|detached) #\{client_tty\}"$'
+    )
+    for scope in (('-g',), ('-t', SESSION)):
+        try:
+            hooks = tmux('show-hooks', *scope).splitlines()
+        except RuntimeError:
+            continue
+        for line in hooks:
+            match = pattern.fullmatch(line)
+            if match:
+                try:
+                    tmux('set-hook', '-u', *scope, match.group(1))
+                except RuntimeError:
+                    pass
+
+
 def sync_graphical_environment():
     """Remote clients must not erase the desktop clipboard environment."""
-    result = subprocess.run(['systemctl', '--user', 'show-environment'],
-                            capture_output=True, text=True, timeout=5)
+    try:
+        result = subprocess.run(['systemctl', '--user', 'show-environment'],
+                                capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return
     if result.returncode:
         return
     for line in result.stdout.splitlines():
         key, _, value = line.partition('=')
-        if key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS') and value:
+        if key in ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR',
+                   'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP', 'XDG_SESSION_TYPE',
+                   'XDG_SESSION_DESKTOP') and value:
             tmux('set-environment', '-t', SESSION, key, value)
+
+
+def ensure_tmux_session():
+    """Start the installed workspace once, including for a phone after boot."""
+    runtime = Path.home() / '.local/opt/slon-flutter/runtime'
+    installed = runtime / 'desktop/tmux.conf'
+    if installed.is_file():
+        os.environ.setdefault('SLON_TMUX_CONFIG', str(installed))
+        os.environ.setdefault('TABBY_CONFIG_DIR', str(runtime / 'config/tabby'))
+        os.environ.setdefault('TABBY_RUNTIME_PREFIX', 'agent-terminal-')
+        os.environ.setdefault('TABBY_STATE_DIR', str(Path.home() / '.local/state/agent-terminal/tabby'))
+    directory = Path.home() / '.cache/slon/control'
+    directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+    name = re.sub(r'[^a-zA-Z0-9_-]', '_', SOCKET + '-' + SESSION)
+    with (directory / (name + '-startup.lock')).open('a') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        exists = subprocess.run(['tmux', '-L', SOCKET, 'has-session', '-t', '=' + SESSION],
+                                capture_output=True, timeout=5)
+        if exists.returncode:
+            config = Path(os.environ.get('SLON_TMUX_CONFIG',
+                                        Path.home() / '.config/agent-terminal/tmux.conf'))
+            arguments = ['-f', str(config)] if config.is_file() else []
+            tmux(*arguments, 'new-session', '-d', '-s', SESSION, '-c', str(Path.home()))
+            tmux('set-option', '-w', '-t', '=' + SESSION + ':', '@slon_input_activity', str(time.time()))
+    start_activity_observer(directory)
+
+
+def start_activity_observer(directory):
+    """Keep activity timestamps current even without an attached client."""
+    name = hashlib.sha256((SOCKET + '\0' + SESSION).encode()).hexdigest()
+    fd = None
+    try:
+        fd = os.open(directory / ('activity-' + name + '.lock'), os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        env = os.environ.copy()
+        env.pop('SSH_ORIGINAL_COMMAND', None)
+        subprocess.Popen([sys.executable, str(Path(__file__).with_name('activity_observer.py')), str(fd)],
+                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, pass_fds=(fd,))
+    except (OSError, ValueError):
+        # Activity tracking is optional and must not prevent access to tmux.
+        pass
+    finally:
+        if fd is not None:
+            os.close(fd)
 
 
 def option(key, value=None):
@@ -79,7 +156,7 @@ def control_state():
 
 def watch():
     # Independent control channel: never claims ownership or attaches a PTY.
-    while True:
+    while ssh_session_authorized():
         print(json.dumps(control_state()), flush=True)
         time.sleep(.4)
 
@@ -95,125 +172,16 @@ def restore_layout():
     option('@slon_zoom', '{}')
 
 
-def claim_desktop(token):
-    with control_lock():
-        cancel_picker_preview()
-        option('@slon_owner', token)
-        option('@slon_device', 'desktop')
-        mobile_tty = option('@slon_tty')
-        if mobile_tty:
-            try:
-                tmux('detach-client', '-t', mobile_tty)
-            except RuntimeError:
-                pass
-        option('@slon_tty', '')
-        restore_layout()
+def activity_instance():
+    """Identify the tmux server and session behind cached pane snapshots."""
+    return tmux('display-message', '-p', '-t', '=' + SESSION,
+                '#{pid}:#{session_id}:#{session_created}')
 
 
-def wait_for_desktop_reclaim():
-    """Wait for a key or mouse press in the inactive desktop window."""
-    previous = None
-    pending = b''
-    settings = termios.tcgetattr(0)
-    try:
-        tty_module.setcbreak(0)
-        # A key meant for a detached agent must not interrupt this wrapper.
-        cbreak = termios.tcgetattr(0)
-        cbreak[3] &= ~termios.ISIG
-        termios.tcsetattr(0, termios.TCSANOW, cbreak)
-        # Report mouse presses using SGR coordinates, even outside the text.
-        print('\033[?1000h\033[?1006h', end='', flush=True)
-        while True:
-            try:
-                state = control_state()
-                summary = [(r['group'], r['title']) for r in windows()]
-                current = (state['device'], summary)
-            except (RuntimeError, subprocess.TimeoutExpired):
-                current = previous or ('unknown', [])
-            if current != previous:
-                print('\033[2J\033[H\033[90mSLON · Управление на другом устройстве\n'
-                      'Щелчок или Enter — вернуть управление\n')
-                for group, title in current[1]:
-                    print(f'  {group} / {title}')
-                print('\033[0m', end='', flush=True)
-                previous = current
-            ready, _, _ = select.select([0], [], [], .4)
-            if not ready:
-                continue
-            key = os.read(0, 4096)
-            if not key:
-                return False
-            if b'\r' in key or b'\n' in key:
-                return True
-            pending = (pending + key)[-128:]
-            for press in re.finditer(rb'\x1b\[<(\d+);\d+;\d+M', pending):
-                # 0–2 are mouse buttons. Modifier bits are allowed, wheel is not.
-                if (int(press[1]) & ~28) in (0, 1, 2):
-                    return True
-    finally:
-        print('\033[?1000l\033[?1006l', end='', flush=True)
-        termios.tcsetattr(0, termios.TCSAFLUSH, settings)
-
-
-def native_sidebar_mode(action, tty=''):
-    script = Path(__file__).resolve().parents[1] / 'desktop/gui/tui_policy.py'
-    command = [sys.executable, str(script), action]
-    if tty:
-        command.append(tty)
-    subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   check=False, timeout=20)
-
-
-def desktop():
-    """Keep Alacritty open after mobile takeover until desktop input reclaims it."""
-    token = 'desktop-' + uuid.uuid4().hex
-    tty = os.ttyname(0)
-    native = os.environ.get('SLON_NATIVE_GUI') == '1'
-    tui = os.environ.get('SLON_TUI_SIDEBAR') == '1'
-    if native or tui:
-        script = Path(__file__).resolve().parents[1] / 'desktop/gui/tui_policy.py'
-        for event in ('attached', 'detached'):
-            tmux('set-hook', '-g', f'client-{event}[87]',
-                 f'run-shell -b "{sys.executable} {script} {event} #{{client_tty}}"')
-    while True:
-        claim_desktop(token)
-        if native:
-            option('@slon_native_tty', tty)
-            # Prevent daemon startup from racing the native cleanup request.
-            tmux('set-option', '-g', '@slon_native_sidebar', '1')
-        child = None
-        with control_lock():
-            if option('@slon_owner') == token:
-                sync_graphical_environment()
-                if tui:
-                    native_sidebar_mode('terminal', tty)
-                child = subprocess.Popen(['tmux', '-L', SOCKET, 'attach-session', '-E', '-d', '-t', '=' + SESSION])
-        if child:
-            try:
-                if native:
-                    native_sidebar_mode('on', tty)
-                else:
-                    restore_sidebar_after_attach(token, tty, child)
-            except (OSError, RuntimeError, subprocess.SubprocessError):
-                pass  # A sidebar failure shouldn't close the attached client.
-            child.wait()
-        with control_lock():
-            if option('@slon_owner') == token:
-                if native or tui:
-                    try:
-                        native_sidebar_mode('off')
-                    except (OSError, subprocess.SubprocessError):
-                        pass
-                option('@slon_owner', '')
-                option('@slon_device', 'idle')
-                return child.returncode if child else 0
-        if not wait_for_desktop_reclaim():
-            return 0
-
-
-def windows():
+def windows(include_activity=True, include_panes=False):
     fmt = '\x1f'.join('#{' + f + '}' for f in FIELDS)
     rows = {}
+    activity_panes = {}
     for line in tmux('list-panes', '-s', '-t', '=' + SESSION, '-F', fmt).splitlines():
         parts = line.split('\x1f')
         if len(parts) != len(FIELDS):
@@ -224,6 +192,7 @@ def windows():
         wid = p['window_id']
         if p['window_name'].startswith('_tabby_'):
             continue
+        activity_panes.setdefault(wid, []).append(p['pane_id'])
         if wid in rows and p['pane_active'] != '1':
             continue
         title = p['window_name']
@@ -235,12 +204,37 @@ def windows():
                          active=p['window_active'] == '1', bell=p['@agent_attention'] == '1',
                          sleeping=p['@agent_sleeping'] == '1', manual=p['@tabby_name_locked'] == '1',
                          chatTag=p['@slon_chat_tag'], command=p['pane_current_command'],
-                         paneTitle=p['pane_title'])
+                         paneTitle=p['pane_title'], inputActivity=p['@slon_input_activity'])
     result = list(rows.values())
-    activity = codex_activity(result)
+    activity, output_activity = {}, {}
+    if include_activity:
+        try:
+            activity = codex_activity(result)
+        except Exception:
+            # Codex's private history format can change independently of SLON.
+            pass
+        try:
+            output_activity = terminal_activity(
+                [dict(id=row['id'], pane=pane) for row in result for pane in activity_panes[row['id']]],
+                tmux, SOCKET, SESSION, instance=activity_instance())
+        except Exception:
+            pass
     for row in result:
-        row['lastActivity'] = activity.get(row['id'], 0)
-        del row['command'], row['paneTitle']
+        input_activity = row['inputActivity']
+        codex_time = activity.get(row['id'], 0)
+        output_time = output_activity.get(row['id'], 0)
+        try:
+            input_time = float(input_activity)
+            if not math.isfinite(input_time) or not 0 < input_time <= 253402300799:
+                input_time = 0
+        except (ValueError, TypeError, OverflowError):
+            input_time = 0
+        row['lastActivity'] = max(codex_time if isinstance(codex_time, int) else 0,
+                                  output_time if isinstance(output_time, int) else 0,
+                                  input_time)
+        if include_panes:
+            row['activityPanes'] = activity_panes[row['id']]
+        del row['command'], row['paneTitle'], row['inputActivity']
     return result
 
 
@@ -306,7 +300,7 @@ def cancel_picker_preview():
     if not option('@slon_preview_owner'):
         return
     original = option('@slon_preview_original')
-    rows = windows()
+    rows = windows(include_activity=False)
     row = next((item for item in rows if item['id'] == original), None)
     if row:
         try:
@@ -344,7 +338,7 @@ def _api(request):
         keys = json.loads(option('@tabby_project_tag_keys') or '{}')
         set_project_tag(keys.get(group), request.get('tag'))
         return dict(ok=True)
-    rows = windows()
+    rows = windows(include_activity=action == 'list')
     if action == 'list':
         keys = json.loads(option('@tabby_project_tag_keys') or '{}')
         try:
@@ -368,9 +362,23 @@ def _api(request):
             recent = []
         recent = list(dict.fromkeys([wid for wid in recent if isinstance(wid, str) and wid in available]
                                     + list(reversed(items[:index + 1]))))
-        return dict(windows=rows, history=history.buttons(items, index, available),
+        response = dict(windows=rows, history=history.buttons(items, index, available),
                     recent=recent,
                     **control_state(), version=2)
+        if os.environ.get('SSH_USER_AUTH'):
+            try:
+                from devices import DeviceRegistry
+                device = authenticated_device(DeviceRegistry(Path.home() / '.local/state/slon/devices.json'))
+                if device:
+                    route = device.get('public_route')
+                    if isinstance(route, dict):
+                        response['phoneRoute'] = route
+                    local = local_route()
+                    if local is not None:
+                        response['phoneLocal'] = local
+            except (OSError, ValueError, TypeError, KeyError):
+                pass
+        return response
     row = next((r for r in rows if r['id'] == request.get('id')), None)
     if action in ('sleep', 'wake'):
         if row is None:
@@ -378,7 +386,7 @@ def _api(request):
         socket = tmux('display-message', '-p', '#{socket_path}')
         server_pid = tmux('display-message', '-p', '#{pid}')
         env = dict(os.environ, TMUX=f'{socket},{server_pid},0')
-        script = Path(__file__).resolve().parents[1] / 'desktop/memory.py'
+        script = Path(__file__).resolve().parent / 'memory.py'
         result = subprocess.run([sys.executable, str(script), action, row['id']],
                                 env=env, capture_output=True, text=True, timeout=180)
         if result.returncode:
@@ -397,6 +405,11 @@ def _api(request):
             tmux(*target, '-u', '@slon_chat_tag')
         return dict(ok=True)
     require_owner(request.get('token'))
+    if action == 'input-activity':
+        if row is None:
+            raise ValueError('Вкладка уже закрыта')
+        tmux('set-option', '-w', '-t', row['id'], '@slon_input_activity', str(time.time()))
+        return dict(ok=True)
     if action == 'preview-start':
         if option('@agent_preview') == '1':
             raise ValueError('Поиск вкладок уже открыт')
@@ -439,8 +452,12 @@ def _api(request):
     if action not in ('new',) and row is None:
         raise ValueError('Вкладка уже закрыта')
     if action == 'select':
+        available = [item['id'] for item in rows]
+        current = next((item['id'] for item in rows if item['active']), None)
+        history.observe(tmux, SESSION, current, available)
         prepare_window(row)
         tmux('select-window', '-t', row['id'])
+        history.observe(tmux, SESSION, row['id'], available)
     elif action == 'rename':
         name = str(request.get('name', '')).strip()
         if len(name) > 300 or any(ord(c) < 32 for c in name):
@@ -455,7 +472,9 @@ def _api(request):
             raise ValueError('Оставь хотя бы одну вкладку, чтобы сохранить сессию')
         if row['active']:
             index = rows.index(row)
-            target = rows[index + 1] if index + 1 < len(rows) else rows[index - 1]
+            target = next((candidate for candidate in rows if candidate['id'] == request.get('name') and candidate['id'] != row['id']), None)
+            if target is None:
+                target = rows[index + 1] if index + 1 < len(rows) else rows[index - 1]
             prepare_window(target)
             tmux('select-window', '-t', target['id'])
         tmux('kill-window', '-t', row['id'])
@@ -465,10 +484,11 @@ def _api(request):
         if not Path(cwd).is_dir():
             cwd = str(Path.home())
         wid = tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', SESSION + ':', '-c', cwd)
+        tmux('set-option', '-w', '-t', wid, '@slon_input_activity', str(time.time()))
         if row:
             tmux('set-option', '-w', '-t', wid, '@tabby_group', row['group'])
             tmux('set-option', '-w', '-t', wid, '@tabby_appearance_key', row['path'])
-        created = next(r for r in windows() if r['id'] == wid)
+        created = next(r for r in windows(False) if r['id'] == wid)
         prepare_window(created)
         tmux('select-window', '-t', wid)
         return dict(id=wid)
@@ -484,7 +504,7 @@ def image_upload(request, stream):
     size = request.get('size')
     if type(size) is not int or not 0 < size <= 20 * 1024 * 1024:
         raise ValueError('Картинка должна быть не больше 20 МБ')
-    row = next((r for r in windows() if r['id'] == request.get('id')), None)
+    row = next((r for r in windows(False) if r['id'] == request.get('id')), None)
     if row is None:
         raise ValueError('Вкладка уже закрыта')
     data = stream.read(size)
@@ -510,6 +530,7 @@ def image_upload(request, stream):
     with control_lock():
         require_owner(request.get('token'))
         tmux('send-keys', '-t', row['pane'], 'C-v')
+        tmux('set-option', '-w', '-t', row['id'], '@slon_input_activity', str(time.time()))
     return dict(ok=True)
 
 
@@ -527,7 +548,7 @@ def paste_upload(request, stream):
         raise ValueError('Недопустимый символ в тексте')
     with control_lock():
         require_owner(token)
-        row = next((r for r in windows() if r['id'] == request.get('id') and r['active']), None)
+        row = next((r for r in windows(False) if r['id'] == request.get('id') and r['active']), None)
         if row is None:
             raise ValueError('Вкладка изменилась')
         name = 'slon-draft-' + uuid.uuid4().hex
@@ -535,6 +556,7 @@ def paste_upload(request, stream):
                        input=data, capture_output=True, check=True, timeout=5)
         try:
             tmux('paste-buffer', '-p', '-d', '-b', name, '-t', row['pane'])
+            tmux('set-option', '-w', '-t', row['id'], '@slon_input_activity', str(time.time()))
         except RuntimeError:
             tmux('delete-buffer', '-b', name)
             raise
@@ -614,22 +636,6 @@ def restore_sidebar_width():
     option('@slon_sidebar_width', '')
 
 
-def restore_sidebar_after_attach(token, tty, child):
-    # Resize only after tmux has applied the desktop client's physical size.
-    if not option('@slon_sidebar_width'):
-        return
-    deadline = time.monotonic() + 2
-    while child.poll() is None and time.monotonic() < deadline:
-        with control_lock():
-            if option('@slon_owner') != token:
-                return
-            clients = tmux('list-clients', '-t', '=' + SESSION, '-F', '#{client_tty}').splitlines()
-            if tty in clients:
-                restore_sidebar_width()
-                return
-        time.sleep(.05)
-
-
 def terminal(token, device="mobile"):
     """The only client controlling the PTY. Detached clients' agents stay alive."""
     if not re.fullmatch(r'[a-zA-Z0-9-]{16,80}', token):
@@ -651,6 +657,9 @@ def terminal(token, device="mobile"):
         # attach -d first detaches the previous desktop/mobile display, not its jobs.
         time.sleep(.8)
         while not stopped.is_set():
+            if not ssh_session_authorized():
+                stop()
+                return
             try:
                 with control_lock():
                     if option('@slon_owner') != token:
@@ -659,7 +668,7 @@ def terminal(token, device="mobile"):
                     if tty in clients and any(c != tty for c in clients):
                         tmux('detach-client', '-t', tty)
                         return
-                    current = next((r for r in windows() if r['active']), None)
+                    current = next((r for r in windows(False) if r['active']), None)
                     if current:
                         prepare_window(current)
             except (RuntimeError, ValueError):
@@ -676,7 +685,7 @@ def terminal(token, device="mobile"):
         with control_lock():
             if option('@slon_owner') != token:
                 return
-            current = next((r for r in windows() if r['active']), None)
+            current = next((r for r in windows(False) if r['active']), None)
             if current:
                 prepare_window(current)
             sync_graphical_environment()
@@ -702,21 +711,31 @@ def terminal(token, device="mobile"):
 
 def main():
     # authorized_keys uses a forced command, so arbitrary SSH commands cannot run.
+    if not ssh_session_authorized():
+        raise SystemExit('SLON: SSH access revoked')
     args = shlex.split(os.environ.get('SSH_ORIGINAL_COMMAND', '')) or sys.argv[1:]
+    remote = bool(os.environ.get('SSH_ORIGINAL_COMMAND'))
+    if remote and (args == ['watch'] or
+                   (len(args) == 2 and args[0] in ('terminal', 'api', 'image', 'paste', 'speech'))):
+        ensure_tmux_session()
     if args == ['ensure-local'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
-        exists = subprocess.run(['tmux', '-L', SOCKET, 'has-session', '-t', '=' + SESSION],
-                                capture_output=True, timeout=5)
-        if exists.returncode:
-            tmux('new-session', '-d', '-s', SESSION, '-c', str(Path.home()))
+        ensure_tmux_session()
+        cleanup_legacy_hooks()
         sync_graphical_environment()
+        pending_relay = Path.home() / '.local/state/slon/relay-removals.json'
+        device_registry = Path.home() / '.local/state/slon/devices.json'
+        if pending_relay.is_file() or device_registry.is_file():
+            subprocess.Popen([sys.executable, str(Path(__file__).with_name('relay_cleanup.py'))],
+                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+    elif args == ['cleanup-hooks'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
+        cleanup_legacy_hooks()
     elif args == ['watch']:
         watch()
-    elif args == ['desktop'] and not os.environ.get('SSH_ORIGINAL_COMMAND'):
-        desktop()
     elif len(args) == 1 and args[0] in HISTORY_ACTIONS and not os.environ.get('SSH_ORIGINAL_COMMAND'):
         with control_lock():
             if control_state()['device'] != 'mobile':
-                history_move(windows(), HISTORY_ACTIONS[args[0]], lambda _: None)
+                history_move(windows(False), HISTORY_ACTIONS[args[0]], lambda _: None)
     elif len(args) == 2 and args[0] == 'local-terminal' and not os.environ.get('SSH_ORIGINAL_COMMAND'):
         terminal(args[1], device='desktop')
     elif len(args) == 2 and args[0] == 'terminal':

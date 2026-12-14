@@ -17,8 +17,21 @@ class LocalConnection extends SlonConnection {
   bool _eventRefreshing = false, _eventPending = false;
   final String root;
   LocalConnection({String? root}) : root = root ?? Platform.environment['SLON_REPO'] ?? Directory.current.parent.path {
-    terminal.onOutput = key;
     terminal.onResize = (w, h, pw, ph) => _write({'resize': [w, h]});
+  }
+  Future<String?> readLegacyGrouping() async {
+    // Read a previous preference only while the existing keyring is unlocked;
+    // a display setting must never cause a keyring creation or unlock prompt.
+    try {
+      final status = await Process.run('gdbus', ['call', '--session', '--dest', 'org.freedesktop.secrets',
+        '--object-path', '/org/freedesktop/secrets/aliases/default', '--method',
+        'org.freedesktop.DBus.Properties.Get', 'org.freedesktop.Secret.Collection', 'Locked'])
+          .timeout(const Duration(seconds: 2));
+      if (status.exitCode == 0 && (status.stdout as String).trim() == '(<false>,)') {
+        return await SlonConnection.storage.read(key: 'sidebar-grouping');
+      }
+    } catch (_) {}
+    return null;
   }
   @override
   Future<void> load() async { profile = {'mode': 'local'}; emit(); }
@@ -27,8 +40,10 @@ class LocalConnection extends SlonConnection {
     if (process != null) process.stdin.writeln(jsonEncode(data));
   }
   @override
-  void key(String value) {
-    if (controlling) _write({'input': base64Encode(utf8.encode(value))});
+  void writeTerminalOutput(String value) {
+    if (controlling) {
+      _write({'input': base64Encode(utf8.encode(value))});
+    }
   }
   @override
   Future<Map<String, dynamic>> command(String action, {String? id, String? name, String? tag}) async {
@@ -55,7 +70,7 @@ class LocalConnection extends SlonConnection {
     final result = await command('list');
     if (epoch != _epoch || serial != _refreshSerial) return;
     final updated = (result['windows'] as List).map((w) => Map<String, dynamic>.from(w)).toList();
-    final target = previewTarget;
+    final target = previewTarget ?? keyboardTarget;
     if (target != null && updated.any((row) => row['id'] == target)) {
       for (final row in updated) { row['active'] = row['id'] == target; }
     }
@@ -86,7 +101,7 @@ class LocalConnection extends SlonConnection {
           if (timestamp == null || timestamp <= _lastEvent) return;
           _lastEvent = timestamp;
           _refreshSerial++; // Ignore a snapshot taken before this event.
-          if (previewTarget == null) showActiveWindow(match[2]!);
+          if (previewTarget == null && keyboardTarget == null) showActiveWindow(match[2]!);
           _eventPending = true;
           if (!_eventRefreshing) unawaited(refreshAfterEvent(epoch));
         }, onError: (Object _) {}, onDone: socket.destroy);

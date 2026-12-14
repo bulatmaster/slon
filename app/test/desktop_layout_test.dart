@@ -36,6 +36,8 @@ class DesktopConnection extends SlonConnection {
   @override
   void key(String value) => sent.add(value);
   @override
+  void send(String value) => sent.add(value);
+  @override
   Future<void> load() async {}
 }
 
@@ -49,6 +51,165 @@ class SlowPreviewConnection extends DesktopConnection {
 }
 
 void main() {
+  testWidgets('Linux header drags across both panels without clicking controls', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final calls = <String>[];
+    const channel = MethodChannel('slon/desktop');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@1', 'title': 'Chat', 'group': 'Project', 'active': true},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('window-controls-divider')), findsOneWidget);
+    final close = find.byTooltip('Закрыть окно');
+    for (final point in [
+      const Offset(2, 2),
+      const Offset(310, 20),
+      const Offset(850, 42),
+      tester.getCenter(close),
+    ]) {
+      await tester.dragFrom(point, const Offset(-60, 60), kind: PointerDeviceKind.mouse);
+      await tester.pumpAndSettle();
+      expect(calls, ['drag'], reason: 'Drag from $point');
+      calls.clear();
+    }
+    await tester.tap(close);
+    await tester.pumpAndSettle();
+    expect(calls, ['close']);
+    await tester.dragFrom(const Offset(85, 65), const Offset(60, 0), kind: PointerDeviceKind.mouse);
+    expect(calls, ['close']);
+  });
+
+  testWidgets('Desktop shortcuts are consumed before terminal text insertion', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@1', 'title': 'Chat', 'group': 'Project', 'path': '/project', 'active': true},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    tester.widget<TerminalView>(find.byType(TerminalView)).focusNode!.requestFocus();
+    await tester.pump();
+    Future<void> combo(LogicalKeyboardKey logical, PhysicalKeyboardKey physical, String character) async {
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+      await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyEvent(logical, physicalKey: physical, character: character);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+      await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+      await tester.pumpAndSettle();
+    }
+    await combo(LogicalKeyboardKey.keyB, PhysicalKeyboardKey.keyB, 'B');
+    expect(find.byType(Drawer), findsNothing);
+    expect(connection.sent, isEmpty);
+    await combo(LogicalKeyboardKey.keyT, PhysicalKeyboardKey.keyT, 'T');
+    expect(connection.actions.where((v) => v == 'new:null'), hasLength(1));
+    await combo(LogicalKeyboardKey.keyE, PhysicalKeyboardKey.keyE, 'E');
+    expect(find.text('Поиск и последние вкладки'), findsOneWidget);
+    expect(connection.actions.where((v) => v.startsWith('preview-start:')), hasLength(1));
+    expect(connection.sent, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await combo(LogicalKeyboardKey.keyE, PhysicalKeyboardKey.keyE, 'У');
+    expect(find.text('Поиск и последние вкладки'), findsOneWidget);
+    expect(connection.sent, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await combo(LogicalKeyboardKey.keyW, PhysicalKeyboardKey.keyW, 'W');
+    expect(find.text('Закрыть вкладку?'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(connection.sent, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyP, character: 'p');
+    await tester.pump();
+    expect(connection.sent.join(), 'p');
+    await combo(LogicalKeyboardKey.keyP, PhysicalKeyboardKey.keyP, 'P');
+    expect(find.text('Поиск и последние вкладки'), findsNothing);
+  });
+  testWidgets('creating a tab from sidebar focuses the terminal', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@1', 'title': 'Chat', 'group': 'Project', 'active': true},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField).first);
+    await tester.pump();
+    expect(tester.widget<TerminalView>(find.byType(TerminalView)).focusNode!.hasFocus, isFalse);
+    await tester.tap(find.byTooltip('Новая вкладка (Ctrl+Shift+T)').first);
+    await tester.pumpAndSettle();
+    expect(connection.actions, contains('new:null'));
+    expect(tester.widget<TerminalView>(find.byType(TerminalView)).focusNode!.hasFocus, isTrue);
+  });
+  testWidgets('dropped local paths are pasted only over the terminal with shell quoting', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@1', 'title': 'Chat', 'group': 'Project', 'active': true},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    final point = tester.getCenter(find.byType(TerminalView));
+    Future<void> drop(double x, double y) async {
+      const codec = StandardMethodCodec();
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage('slon/desktop',
+        codec.encodeMethodCall(MethodCall('dropFiles', {'x': x, 'y': y,
+          'paths': ["/tmp/a b's.png", '/tmp/other;file']})), null);
+      await tester.pump();
+    }
+    await drop(20, 200);
+    expect(connection.sent, isEmpty);
+    await drop(point.dx, point.dy);
+    expect(connection.sent, ["'/tmp/a b'\\''s.png' '/tmp/other;file'"]);
+    expect(tester.widget<TerminalView>(find.byType(TerminalView)).focusNode!.hasFocus, isTrue);
+  });
+  testWidgets('Ctrl Tab follows the sidebar project order across groups', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@b', 'title': 'B1', 'group': 'Default', 'path': '/b', 'active': false},
+      {'id': '@a1', 'title': 'A1', 'group': 'A', 'path': '/a', 'active': true},
+      {'id': '@c', 'title': 'C1', 'group': 'C', 'path': '/c', 'active': false},
+      {'id': '@a2', 'title': 'A2', 'group': 'A', 'path': '/a', 'active': false},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(connection.current?['id'], '@a2');
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pumpAndSettle();
+    expect(connection.current?['id'], '@b');
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(connection.current?['id'], '@a2');
+  });
   testWidgets('Preview and cancellation highlight immediately while server is busy', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -65,7 +226,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
@@ -80,7 +241,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(connection.current?['id'], '@0');
   });
-  testWidgets('Global picker works from search and mouse opens tab menu', (tester) async {
+  testWidgets('Picker button is absent and mouse opens tab menu', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
@@ -94,16 +255,27 @@ void main() {
       ..recentWindows = ['@2', '@1'];
     await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
     await tester.pumpAndSettle();
+    final pickerButton = find.byTooltip('Поиск и последние вкладки (Ctrl+Shift+E)');
+    expect(pickerButton, findsNothing);
     expect(find.text('Отключиться'), findsNothing);
     await tester.tap(find.text('First chat').first, buttons: kSecondaryMouseButton);
     await tester.pumpAndSettle();
     expect(find.text('Переименовать'), findsOneWidget);
+    expect(find.text('F2'), findsOneWidget);
+    expect(find.text('Ctrl+Shift+W'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Second chat').first, buttons: kSecondaryMouseButton);
+    await tester.pumpAndSettle();
+    expect(find.text('Переименовать'), findsOneWidget);
+    expect(find.text('F2'), findsNothing);
+    expect(find.text('Ctrl+Shift+W'), findsNothing);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
     await tester.pumpAndSettle();
     await tester.tap(find.byType(TextField).first);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
     await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
-    await tester.sendKeyEvent(LogicalKeyboardKey.keyP);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyE);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
@@ -141,7 +313,16 @@ void main() {
     await tester.sendKeyEvent(LogicalKeyboardKey.tab);
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
-    expect(connection.sent, contains('\x1b[1;5P'));
+    expect(connection.actions, contains('select:@1:null'));
+    for (final row in connection.windows) { row['active'] = row['id'] == '@0'; }
+    connection.emit();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.f2);
+    await tester.pumpAndSettle();
+    expect(find.text('Название вкладки'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byType(TextField).first);
     await shortcut(LogicalKeyboardKey.keyW);
     expect(find.text('Закрыть вкладку?'), findsOneWidget);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
@@ -158,7 +339,7 @@ void main() {
     expect(find.byType(Drawer), findsOneWidget);
     await shortcut(LogicalKeyboardKey.keyT);
     expect(connection.actions, contains('new:null'));
-    await shortcut(LogicalKeyboardKey.keyP);
+    await shortcut(LogicalKeyboardKey.keyE);
     expect(find.text('Поиск и последние вкладки'), findsOneWidget);
     final list = tester.widget<ListView>(find.byType(ListView).last);
     final viewport = tester.getSize(find.byWidget(list));
@@ -282,6 +463,6 @@ void main() {
     expect(find.byType(Drawer), findsOneWidget);
     expect(find.text('Ctrl'), findsNothing);
     expect(find.byTooltip('Открыть клавиатуру'), findsNothing);
-    expect(find.byTooltip('Боковая панель'), findsOneWidget);
+    expect(find.byTooltip('Боковая панель (Ctrl+Shift+B)'), findsOneWidget);
   });
 }

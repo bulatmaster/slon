@@ -1,0 +1,17 @@
+[Unit]
+Description=SLON local device address recovery
+Requires=slon-lan-ssh.service
+After=slon-lan-ssh.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=notify
+NotifyAccess=main
+TimeoutStartSec=90
+ExecStart=/usr/bin/python3 /usr/local/lib/slon/address_service.py
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

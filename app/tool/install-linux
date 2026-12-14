@@ -2,21 +2,81 @@
 set -euo pipefail
 app_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$app_dir"
+plugin="$HOME/.local/share/agent-terminal/tabby"
+if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" || ! -f "$plugin/tabby.tmux" ]]; then
+  if [[ ! -d "$plugin/.git" ]]; then
+    if [[ -e "$plugin" ]]; then
+      printf 'Incomplete Tabby installation at %s; preserve it and repair it first.\n' "$plugin" >&2
+      exit 1
+    fi
+    mkdir -p "$(dirname "$plugin")"
+    git clone https://github.com/brendandebeasi/tabby.git "$plugin"
+    git -C "$plugin" checkout f529ef79f2883ccae25e99a073aacbdc3d5e174e
+  fi
+  if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" ]]; then
+    TABBY_RELEASE_BASE_URL=https://github.com/brendandebeasi/tabby/releases/download/v0.2.10 "$plugin/scripts/install.sh"
+  fi
+  "$app_dir/../desktop/build-tabby.sh"
+fi
 "$app_dir/tool/flutter" build linux --release --no-pub
 install_dir="$HOME/.local/opt/slon-flutter"
 mkdir -p "$install_dir" "$HOME/.local/share/applications"
 cp -a --remove-destination "$app_dir/build/linux/x64/release/bundle/." "$install_dir/"
 install -m 644 "$app_dir/../assets/icon.png" "$install_dir/icon.png"
+runtime="$install_dir/runtime"
+mkdir -p "$runtime/server" "$runtime/desktop" "$runtime/network" "$runtime/bin" "$HOME/.local/bin"
+install -m 755 "$app_dir/../desktop/open" "$runtime/bin/open"
+install -m 755 "$app_dir/../desktop/xdg-open" "$runtime/bin/xdg-open"
+if ! command -v open >/dev/null 2>&1 && [[ ! -e "$HOME/.local/bin/open" && ! -L "$HOME/.local/bin/open" ]]; then
+  ln -s "$runtime/bin/open" "$HOME/.local/bin/open"
+fi
+install -m 755 "$app_dir/../network/install.py" "$app_dir/../network/tunnel.py" "$runtime/network/"
+install -m 644 "$app_dir"/../network/{device_admin.py,device_authorizations.py,ssh_policy.py,address_challenge.py,address_policy.py,address_listener.py,address_service.py,address_setup.py,relay_service_admin.py} "$runtime/network/"
+install -m 644 "$app_dir"/../network/{sshd_config.in,slon-lan.nft,slon-lan-ssh.service,slon-address-recovery.service,caravan-reverse-ssh.service.in} "$runtime/network/"
+install -m 755 "$app_dir"/../server/*.py "$runtime/server/"
+install -m 644 "$app_dir/../desktop/tmux.conf" "$app_dir/../desktop/bashrc" "$runtime/desktop/"
+cp -a "$app_dir/../assets" "$runtime/"
+python3 "$app_dir/tool/install-tabby-config.py" "$runtime" \
+  "$HOME/.config/agent-terminal/tabby/config.yaml" "$app_dir/../desktop/tabby.yaml"
+python3 - "$runtime" <<'PY'
+from pathlib import Path
+import sys
+runtime = Path(sys.argv[1])
+import shutil
+legacy = runtime / 'desktop'
+shutil.rmtree(legacy / 'gui', ignore_errors=True)
+for name in ('Alacritty.desktop', 'alacritty.toml', 'agent-terminal.desktop',
+             'install-launcher.py', 'install.sh', 'session', 'terminal-tabs.sh',
+             'toggle-sidebar.py', 'find-tab.py', 'test_find_tab.py',
+             'test_picker_viewport.py', 'TUI-policy.md', 'README.md', 'close-window'):
+    (legacy / name).unlink(missing_ok=True)
+config = runtime / 'desktop/tmux.conf'
+text = config.read_text()
+text = text.replace('/home/bulat/Projects/_environment/slon/desktop', str(runtime / 'desktop'))
+for name in ('ack-notification.py', 'navigation.py', 'notify.py'):
+    text = text.replace(str(runtime / 'desktop' / name), str(runtime / 'server' / name))
+text = text.replace('/home/bulat/', str(Path.home()) + '/')
+config.write_text(text)
+PY
 cat > "$install_dir/launch" <<LAUNCH
 #!/usr/bin/env bash
-export SLON_REPO="$app_dir/.."
+export SLON_REPO="$runtime"
+export SLON_TMUX_CONFIG="$runtime/desktop/tmux.conf"
+export TABBY_CONFIG_DIR="$runtime/config/tabby"
+export TABBY_RUNTIME_PREFIX=agent-terminal-
+export TABBY_STATE_DIR="\$HOME/.local/state/agent-terminal/tabby"
 exec "$install_dir/slon" "\$@"
 LAUNCH
 chmod +x "$install_dir/launch"
-cat > "$HOME/.local/share/applications/slon-flutter.desktop" <<DESKTOP
+if [[ -f "$HOME/.local/share/applications/slon.desktop" ]] &&
+   grep -q 'desktop/gui/native.py' "$HOME/.local/share/applications/slon.desktop" &&
+   [[ ! -e "$HOME/.local/share/applications/slon.desktop.slon-backup" ]]; then
+  cp -p "$HOME/.local/share/applications/slon.desktop" "$HOME/.local/share/applications/slon.desktop.slon-backup"
+fi
+cat > "$HOME/.local/share/applications/slon.desktop" <<DESKTOP
 [Desktop Entry]
 Type=Application
-Name=SLON Flutter
+Name=SLON
 Comment=Flutter client for SLON
 Exec="$install_dir/launch"
 Icon=$install_dir/icon.png
@@ -24,4 +84,10 @@ Terminal=false
 Categories=Development;TerminalEmulator;
 StartupWMClass=ru.bulat.slon.flutter
 DESKTOP
+python3 "$app_dir/tool/migrate-linux.py" "$runtime" "$app_dir/.."
+if ! "$app_dir/tool/install-gnome-window-state"; then
+  printf "GNOME window restoration extension could not be installed.\n" >&2
+fi
+env -u SSH_ORIGINAL_COMMAND python3 "$runtime/server/slon.py" cleanup-hooks
+rm -f "$HOME/.local/share/applications/slon-flutter.desktop"
 printf 'Installed: %s\n' "$install_dir"

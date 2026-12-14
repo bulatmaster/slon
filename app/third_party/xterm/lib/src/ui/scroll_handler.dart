@@ -95,7 +95,7 @@ class _TerminalScrollGestureHandlerState
     );
 
     if (!handled && widget.simulateScroll) {
-      widget.terminal.keyInput(
+      widget.terminal.scrollKeyInput(
         up ? TerminalKey.arrowUp : TerminalKey.arrowDown,
       );
     }

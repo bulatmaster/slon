@@ -1,0 +1,6 @@
+{
+  "uuid": "window-state@slon.local",
+  "name": "SLON Window State",
+  "description": "Remembers the SLON window position, size and maximization state.",
+  "shell-version": ["45", "46", "47", "48", "49", "50", "51"]
+}

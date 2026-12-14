@@ -98,6 +98,8 @@ class UpDownMouseHandler implements TerminalMouseHandler {
       case MouseMode.upDownScroll:
       case MouseMode.upDownScrollDrag:
       case MouseMode.upDownScrollMove:
+        if (event.buttonState == TerminalMouseButtonState.move &&
+            event.state.mouseMode == MouseMode.upDownScroll) return null;
         // Up events are never reported for mouse wheel buttons.
         if (event.button.isWheel &&
             event.buttonState == TerminalMouseButtonState.up) {

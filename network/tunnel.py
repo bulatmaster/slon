@@ -4,19 +4,26 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'server'))
+import relay_config
+
+
+def tunnel_config():
+    # The pre-existing system service must keep its original Caravan route
+    # when a new relay is activated for freshly paired devices.
+    if 'SLON_TUNNEL_JUMP' in os.environ and 'SLON_RELAY_CONFIG' not in os.environ:
+        return dict(relay_config.DEFAULT)
+    return relay_config.load()
 
 
 def ssh_options(jump=None):
-    options = ['ssh', '-F', str(Path.home() / '.ssh/config'),
-               '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
-               '-o', 'ConnectTimeout=8', '-o', 'ServerAliveInterval=5',
-               '-o', 'ServerAliveCountMax=3']
     if jump is None:
         jump = os.environ.get('SLON_TUNNEL_JUMP', '')
-    if jump:
-        options += ['-J', jump]
-    return options
+    return relay_config.options(tunnel_config(), jump=jump) + [
+        '-o', 'ServerAliveInterval=5', '-o', 'ServerAliveCountMax=3']
 
 
 def matches_host_key(scan, public):
@@ -29,20 +36,22 @@ def matches_host_key(scan, public):
 
 def probe(jump=None):
     public = (Path.home() / '.ssh/slon/ssh_host_ed25519_key.pub').read_text()
+    config = tunnel_config()
     result = subprocess.run(
-        ssh_options(jump) + ['caravan',
-                        'ssh-keyscan -T 3 -t ed25519 -p 22058 127.0.0.1 2>/dev/null'],
-        capture_output=True, text=True, timeout=12,
+        ssh_options(jump) + [config['target'],
+                        f"ssh-keyscan -T 3 -t ed25519 -p {config['remotePort']} 127.0.0.1 2>/dev/null"],
+        capture_output=True, text=True, timeout=12, env=relay_config.ssh_env(config),
     )
     return result.returncode == 0 and matches_host_key(result.stdout, public)
 
 
 def run_tunnel(jump):
     print(f'SLON tunnel transport: {jump or "default route"}', flush=True)
+    config = tunnel_config()
     child = subprocess.Popen(
         ssh_options(jump) + ['-NT', '-o', 'ExitOnForwardFailure=yes',
-                         '-R', '127.0.0.1:22058:127.0.0.1:2222', 'caravan'],
-        start_new_session=True,
+                         '-R', f"127.0.0.1:{config['remotePort']}:127.0.0.1:2222", config['target']],
+        start_new_session=True, env=relay_config.ssh_env(config),
     )
 
     def stop(*_args):
@@ -88,7 +97,18 @@ def run_tunnel(jump):
 
 
 def main():
-    jump = os.environ.get('SLON_TUNNEL_JUMP', '')
+    config = tunnel_config()
+    jump = config['jump'] if 'SLON_RELAY_CONFIG' in os.environ else os.environ.get('SLON_TUNNEL_JUMP', config['jump'])
+    if os.environ.get('SLON_RELAY_STANDBY') == '1':
+        # A previous authenticated tunnel may still serve existing phones.
+        # Take over only after its listener stops presenting this host key.
+        while True:
+            try:
+                if not probe(jump):
+                    break
+            except (OSError, subprocess.SubprocessError):
+                break
+            time.sleep(5)
     result = run_tunnel(jump)
     if result and jump:
         # A failed jump host must not prevent use of the original VPN route.

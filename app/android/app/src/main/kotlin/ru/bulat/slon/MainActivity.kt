@@ -19,6 +19,20 @@ class MainActivity : FlutterActivity() {
     private val dictation by lazy { DictationRecorder(this) }
     private var pendingMicPermission: MethodChannel.Result? = null
     private val micPermissionRequest = 82
+    private var connectionServiceRequested = false
+
+    private fun updateConnectionService(keepAlive: Boolean) {
+        if (connectionServiceRequested == keepAlive) return
+        val service = Intent(this, TerminalConnectionService::class.java).apply {
+            if (!keepAlive) action = TerminalConnectionService.ACTION_STOP
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            startForegroundService(service)
+        } else {
+            startService(service)
+        }
+        connectionServiceRequested = keepAlive
+    }
 
     private fun dictationCall(result: MethodChannel.Result, action: () -> Any?) {
         try {
@@ -70,17 +84,8 @@ class MainActivity : FlutterActivity() {
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "keepConnectionInBackground" -> {
-                        val service = Intent(this, TerminalConnectionService::class.java)
                         try {
-                            if (call.arguments == true) {
-                                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                                    startForegroundService(service)
-                                } else {
-                                    startService(service)
-                                }
-                            } else {
-                                stopService(service)
-                            }
+                            updateConnectionService(call.arguments == true)
                             result.success(null)
                         } catch (e: IllegalStateException) {
                             result.error("connectionService", e.message, null)
@@ -156,7 +161,7 @@ class MainActivity : FlutterActivity() {
 
     override fun onDestroy() {
         runCatching { dictation.stop() }
-        stopService(Intent(this, TerminalConnectionService::class.java))
+        runCatching { updateConnectionService(false) }
         super.onDestroy()
     }
 }

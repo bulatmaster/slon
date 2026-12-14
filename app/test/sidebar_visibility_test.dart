@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -20,9 +21,100 @@ class SidebarConnection extends SlonConnection {
     for (final row in windows) { row['active'] = row['id'] == '@$i'; }
     emit();
   }
+  @override
+  Future<void> takeControl() async {
+    controlling = true;
+    emit();
+  }
 }
 
 void main() {
+  testWidgets('Terminal program can copy text through OSC 52', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    String? copied;
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') copied = (call.arguments as Map)['text'] as String;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    final connection = SidebarConnection();
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    connection.terminal.write('\x1b]52;c;SGVsbG8gZnJvbSBDb2RleA==\x07');
+    await tester.pump();
+    expect(copied, 'Hello from Codex');
+  });
+  testWidgets('Desktop hides stale sidebar and offers to recover control', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1100, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = SidebarConnection();
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsOneWidget);
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsNothing);
+    expect(find.text('Управление на другом устройстве'), findsOneWidget);
+    await tester.tap(find.text('Вернуть управление'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsOneWidget);
+    connection.connected = false;
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    expect(find.byType(Drawer), findsNothing);
+    expect(find.text('Управление на другом устройстве'), findsNothing);
+  });
+  testWidgets('Desktop returns control with Enter or a click on the background', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1100, 600));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = SidebarConnection()..controlling = false;
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(connection.controlling, isTrue);
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(100, 300));
+    await tester.pumpAndSettle();
+    expect(connection.controlling, isTrue);
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    await tester.tapAt(const Offset(200, 30));
+    await tester.pumpAndSettle();
+    expect(connection.controlling, isTrue);
+    connection.controlling = false;
+    connection.emit();
+    await tester.pumpAndSettle();
+    final calls = <String>[];
+    const channel = MethodChannel('slon/desktop');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
+    await tester.tap(find.byTooltip('Закрыть окно'));
+    await tester.pumpAndSettle();
+    expect(calls, contains('close'));
+    expect(connection.controlling, isFalse);
+    await tester.dragFrom(const Offset(200, 30), const Offset(80, 60));
+    await tester.pumpAndSettle();
+    expect(calls, contains('drag'));
+    expect(connection.controlling, isFalse);
+  });
   testWidgets('Desktop sidebar reveals switched tabs without overriding manual scrolling', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;

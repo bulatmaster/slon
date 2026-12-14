@@ -24,7 +24,7 @@ class DesktopEventsTest(unittest.TestCase):
                 listener.bind(str(directory / 'test.sock'))
                 listener.listen()
                 listener.settimeout(2)
-                script = Path(__file__).resolve().parents[1] / 'desktop/ack-notification.py'
+                script = Path(__file__).resolve().parents[1] / 'server/ack-notification.py'
                 subprocess.run([sys.executable, str(script), session, window, tmux_path],
                                env=dict(os.environ, XDG_RUNTIME_DIR=runtime), check=True)
                 peer, _ = listener.accept()

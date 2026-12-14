@@ -10,9 +10,14 @@ import android.os.Build
 import android.os.IBinder
 
 class TerminalConnectionService : Service() {
+    companion object {
+        const val ACTION_STOP = "ru.bulat.slon.STOP_CONNECTION_SERVICE"
+    }
+
     override fun onBind(intent: Intent?): IBinder? = null
 
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+    override fun onCreate() {
+        super.onCreate()
         val channelId = "terminal_connection"
         val notification = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -35,6 +40,13 @@ class TerminalConnectionService : Service() {
                 .setContentIntent(PendingIntent.getActivity(this, 0, openSlon, PendingIntent.FLAG_IMMUTABLE))
                 .build(),
         )
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            // A later start can already be queued; do not stop that request.
+            stopSelfResult(startId)
+        }
         return START_NOT_STICKY
     }
 }

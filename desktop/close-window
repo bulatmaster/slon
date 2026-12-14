@@ -1,8 +1,0 @@
-#!/usr/bin/env bash
-set -euo pipefail
-window=$1
-client=$2
-[[ $window =~ ^@[0-9]+$ ]] || exit 1
-printf -v command '%q render close-confirm --target %q --client %q' \
-    "$HOME/.local/share/agent-terminal/tabby/bin/tabby" "$window" "$client"
-exec tmux display-popup -c "$client" -E -w 64 -h 14 "$command"

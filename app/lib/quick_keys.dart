@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
+import 'interaction_styles.dart';
 
 enum QuickModifier { ctrl, alt, shift }
 
@@ -116,7 +117,7 @@ class QuickKeys extends StatelessWidget {
 
   Widget _cap(String label, VoidCallback? onPressed, {bool selected = false}) {
     return OutlinedButton(
-      style: OutlinedButton.styleFrom(
+      style: withInteractionStyle(OutlinedButton.styleFrom(
         minimumSize: const Size(0, 0),
         padding: const EdgeInsets.symmetric(horizontal: 2),
         tapTargetSize: MaterialTapTargetSize.shrinkWrap,
@@ -124,7 +125,7 @@ class QuickKeys extends StatelessWidget {
         side: BorderSide(color: selected ? accent : const Color(0xff454a45)),
         backgroundColor: selected ? accent : const Color(0xff242725),
         foregroundColor: selected ? const Color(0xff191b1a) : Colors.white,
-      ),
+      )),
       onPressed: onPressed,
       child: FittedBox(
         fit: BoxFit.scaleDown,

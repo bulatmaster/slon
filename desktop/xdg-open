@@ -1,0 +1,41 @@
+#!/bin/sh
+# Installed only in SLON's private PATH, ahead of the user's existing PATH.
+# Long-running terminal processes may retain a display from an earlier login.
+case "${TMUX%%,*}" in
+    */agent-terminal)
+        runtime_dir="/run/user/$(/usr/bin/id -u)"
+        desktop_environment=$(XDG_RUNTIME_DIR="$runtime_dir" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime_dir/bus" \
+            systemctl --user show-environment 2>/dev/null) || desktop_environment=
+        while IFS= read -r line; do
+            case "$line" in
+                DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_CURRENT_DESKTOP=*|XDG_SESSION_TYPE=*|XDG_SESSION_DESKTOP=*)
+                    case "$line" in *=?*) export "$line" ;; esac
+                    ;;
+            esac
+        done <<EOF
+$desktop_environment
+EOF
+        ;;
+esac
+
+# Delegate to the executable that was next in the user's PATH; never recurse
+# into this wrapper if an application invokes it by absolute path.
+private_bin="$HOME/.local/opt/slon-flutter/runtime/bin"
+self_path=$(/usr/bin/readlink -f "$0" 2>/dev/null) || self_path=
+remaining_path=$PATH
+while :; do
+    case "$remaining_path" in
+        *:*) directory=${remaining_path%%:*}; remaining_path=${remaining_path#*:} ;;
+        *) directory=$remaining_path; remaining_path= ;;
+    esac
+    [ -n "$directory" ] || directory=.
+    if [ "$directory" != "$private_bin" ] && [ -f "$directory/xdg-open" ] && [ -x "$directory/xdg-open" ]; then
+        candidate=$(/usr/bin/readlink -f "$directory/xdg-open" 2>/dev/null) || candidate=
+        if [ -z "$self_path" ] || [ "$candidate" != "$self_path" ]; then
+            exec "$directory/xdg-open" "$@"
+        fi
+    fi
+    [ -n "$remaining_path" ] || break
+done
+exec /usr/bin/xdg-open "$@"

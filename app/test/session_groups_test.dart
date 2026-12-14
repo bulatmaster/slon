@@ -6,6 +6,20 @@ Map<String, dynamic> row(String id, DateTime date) => {
 };
 
 void main() {
+  test('Project tabs sort by activity without changing folder or input order', () {
+    final rows = [
+      {'id': 'old', 'group': 'A', 'path': '/a', 'lastActivity': 10},
+      {'id': 'other', 'group': 'B', 'path': '/b', 'lastActivity': 50},
+      {'id': 'new', 'group': 'A', 'path': '/a', 'lastActivity': 20.5},
+      {'id': 'equal', 'group': 'A', 'path': '/a', 'lastActivity': 20.5},
+      {'id': 'unknown', 'group': 'A', 'path': '/a'},
+    ];
+    final groups = projectGroups(rows);
+    expect(groups.keys, ['A', 'B']);
+    expect(groups['A']!.map((row) => row['id']), ['new', 'equal', 'old', 'unknown']);
+    expect(rows.first['id'], 'old');
+  });
+
   test('Groups recent activity by calendar period, newest first', () {
     final rows = [
       row('old', DateTime(2026, 11, 30)),
@@ -45,5 +59,29 @@ void main() {
     expect(groups['Сегодня']!.map((r) => r['id']), ['first', 'second']);
     expect(groups['Дата неизвестна']!.single['id'], 'unknown');
     expect(activityGroups([], now: DateTime(2026)), isEmpty);
+  });
+
+  test('A new tab sorts above activity from the same second', () {
+    final now = DateTime(2026, 12, 11, 12);
+    final seconds = now.millisecondsSinceEpoch / 1000;
+    final groups = activityGroups([
+      {'id': 'existing', 'lastActivity': seconds + .1},
+      {'id': 'new', 'lastActivity': seconds + .5},
+      {'id': 'unknown'},
+    ], now: now);
+    expect(groups['Сегодня']!.map((row) => row['id']), ['new', 'existing']);
+    expect(groups['Дата неизвестна']!.single['id'], 'unknown');
+  });
+
+  test('Invalid timestamps do not break or reorder the sidebar', () {
+    final groups = activityGroups([
+      {'id': 'huge', 'lastActivity': 999999999999999999},
+      {'id': 'negative', 'lastActivity': -999999999999999999},
+      {'id': 'nan', 'lastActivity': double.nan},
+      {'id': 'infinity', 'lastActivity': double.infinity},
+      row('valid', DateTime(2026, 12, 11)),
+    ], now: DateTime(2026, 12, 11));
+    expect(groups['Сегодня']!.single['id'], 'valid');
+    expect(groups['Дата неизвестна']!.map((r) => r['id']), ['huge', 'negative', 'nan', 'infinity']);
   });
 }

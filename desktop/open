@@ -1,0 +1,47 @@
+#!/bin/sh
+# Provide the common `open FILE` spelling when the system has no such command.
+# Long-running SLON shells can retain an obsolete display after a new desktop
+# login. Refresh only the desktop-related variables for this child process;
+# never evaluate the environment as shell code or modify the caller's shell.
+case "${TMUX%%,*}" in
+    */agent-terminal)
+        # A shell from an earlier login can itself contain a dead bus address.
+        # Query the current per-user systemd bus rather than that inherited bus.
+        runtime_dir="/run/user/$(/usr/bin/id -u)"
+        desktop_environment=$(XDG_RUNTIME_DIR="$runtime_dir" \
+            DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime_dir/bus" \
+            systemctl --user show-environment 2>/dev/null) || desktop_environment=
+        while IFS= read -r line; do
+            case "$line" in
+                DISPLAY=*|WAYLAND_DISPLAY=*|XAUTHORITY=*|XDG_RUNTIME_DIR=*|DBUS_SESSION_BUS_ADDRESS=*|XDG_CURRENT_DESKTOP=*|XDG_SESSION_TYPE=*|XDG_SESSION_DESKTOP=*)
+                    case "$line" in *=?*) export "$line" ;; esac
+                    ;;
+            esac
+        done <<EOF
+$desktop_environment
+EOF
+        ;;
+esac
+if [ "${1-}" = '--' ]; then
+    shift
+fi
+if [ "$#" -eq 0 ]; then
+    printf 'Usage: open FILE-OR-URL [...]\n' >&2
+    exit 2
+fi
+status=0
+for target do
+    case "$target" in
+        -*)
+            if [ -e "$target" ]; then
+                target="./$target"
+            else
+                printf 'open: unsupported option: %s\n' "$target" >&2
+                status=2
+                continue
+            fi
+            ;;
+    esac
+    xdg-open "$target" || status=$?
+done
+exit "$status"

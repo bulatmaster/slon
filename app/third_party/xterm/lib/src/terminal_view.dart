@@ -162,6 +162,14 @@ class TerminalViewState extends State<TerminalView> {
   late TerminalController _controller;
 
   late ScrollController _scrollController;
+  late bool _isAltBuffer;
+
+  void _onTerminalBufferChanged() {
+    final next = widget.terminal.isUsingAltBuffer;
+    if (_isAltBuffer != next) {
+      setState(() => _isAltBuffer = next);
+    }
+  }
 
   RenderTerminal get renderTerminal =>
       _viewportKey.currentContext!.findRenderObject() as RenderTerminal;
@@ -171,6 +179,8 @@ class TerminalViewState extends State<TerminalView> {
     _focusNode = widget.focusNode ?? FocusNode();
     _controller = widget.controller ?? TerminalController();
     _scrollController = widget.scrollController ?? ScrollController();
+    _isAltBuffer = widget.terminal.isUsingAltBuffer;
+    widget.terminal.addListener(_onTerminalBufferChanged);
     _shortcutManager = ShortcutManager(
       shortcuts: widget.shortcuts ?? defaultTerminalShortcuts,
     );
@@ -179,6 +189,11 @@ class TerminalViewState extends State<TerminalView> {
 
   @override
   void didUpdateWidget(TerminalView oldWidget) {
+    if (oldWidget.terminal != widget.terminal) {
+      oldWidget.terminal.removeListener(_onTerminalBufferChanged);
+      _isAltBuffer = widget.terminal.isUsingAltBuffer;
+      widget.terminal.addListener(_onTerminalBufferChanged);
+    }
     if (oldWidget.focusNode != widget.focusNode) {
       if (oldWidget.focusNode == null) {
         _focusNode.dispose();
@@ -203,6 +218,7 @@ class TerminalViewState extends State<TerminalView> {
 
   @override
   void dispose() {
+    widget.terminal.removeListener(_onTerminalBufferChanged);
     if (widget.focusNode == null) {
       _focusNode.dispose();
     }
@@ -223,7 +239,7 @@ class TerminalViewState extends State<TerminalView> {
       controller: _scrollController,
       // The alternate screen uses the outer infinite scroll handler. On iOS,
       // a nested bouncing scrollable can swallow its initial drag.
-      physics: widget.terminal.isUsingAltBuffer ? const NeverScrollableScrollPhysics() : null,
+      physics: _isAltBuffer ? const NeverScrollableScrollPhysics() : null,
       viewportBuilder: (context, offset) {
         return _TerminalView(
           key: _viewportKey,

@@ -3,6 +3,10 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from pathlib import Path
 import sqlite3
+import time
+
+QUERY_BUDGET = .15
+LOCK_TIMEOUT = .05
 
 
 def codex_activity(rows, codex_dir=None):
@@ -17,8 +21,13 @@ def codex_activity(rows, codex_dir=None):
     candidates = [row for row in rows if row.get('command') == 'codex']
     if not candidates or not state.is_file() or not history.is_file():
         return {}
+    deadline = time.monotonic() + QUERY_BUDGET
+    def limit(db):
+        # SQLite's timeout covers locks only; cap expensive queries as well.
+        db.set_progress_handler(lambda: int(time.monotonic() >= deadline), 1000)
+        return db
     try:
-        with closing(sqlite3.connect(f'{state.as_uri()}?mode=ro', uri=True, timeout=.2)) as db:
+        with closing(limit(sqlite3.connect(f'{state.as_uri()}?mode=ro', uri=True, timeout=LOCK_TIMEOUT))) as db:
             threads = db.execute('SELECT id, cwd, title, name FROM threads WHERE archived = 0').fetchall()
         by_key = defaultdict(set)
         for thread_id, cwd, title, name in threads:
@@ -35,11 +44,13 @@ def codex_activity(rows, codex_dir=None):
         matched = {window: thread for window, thread in matched.items() if counts[thread] == 1}
         if not matched:
             return {}
-        with closing(sqlite3.connect(f'{history.as_uri()}?mode=ro', uri=True, timeout=.2)) as db:
+        with closing(limit(sqlite3.connect(f'{history.as_uri()}?mode=ro', uri=True, timeout=LOCK_TIMEOUT))) as db:
             result = {}
             for window, thread in matched.items():
                 value = db.execute("SELECT MAX(created_at_ms) FROM thread_items WHERE thread_id = ? AND item_type IN ('userMessage', 'agentMessage')", (thread,)).fetchone()[0]
-                if isinstance(value, (int, float)) and value > 0:
+                # Reject values outside the supported calendar range rather
+                # than letting an unexpected schema poison the whole sidebar.
+                if isinstance(value, (int, float)) and 0 < value <= 253402300799000:
                     result[window] = int(value // 1000)
             return result
     except (OSError, sqlite3.Error, ValueError):

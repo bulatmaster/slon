@@ -27,6 +27,7 @@ class OpeningConnection extends SlonConnection {
   void establish() {
     busy = false;
     connected = true;
+    controlling = true;
     emit();
   }
 }

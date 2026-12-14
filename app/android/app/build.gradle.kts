@@ -50,10 +50,17 @@ android {
             if (signingFile.exists()) signingConfig = signingConfigs.getByName("slon")
         }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName(if (signingFile.exists()) "slon" else "debug")
+            signingConfig = signingConfigs.findByName("slon")
         }
+    }
+}
+
+gradle.taskGraph.whenReady {
+    val buildsRelease = allTasks.any {
+        it.project.path == ":app" && it.name in setOf("assembleRelease", "bundleRelease", "packageRelease")
+    }
+    if (buildsRelease && !signingFile.isFile) {
+        throw GradleException("Release SLON requires ~/keys/slon-signing.properties and the release signing key")
     }
 }
 

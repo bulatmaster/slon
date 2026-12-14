@@ -1,142 +1,55 @@
-# Окружение Linux-сборки
+# SLON для Linux
 
-Цель: сборка существующего Flutter-приложения SLON под Linux x86_64.
-Адаптация интерфейса и локального подключения описана в
-[плане](../docs/flutter-desktop-plan.md).
+Flutter SDK с поддержкой Linux, компилятор C++, CMake, Ninja, GTK 3 и libsecret нужны для сборки. Скрипт `tool/flutter` использует SDK в `~/.cache/slon/flutter`; путь можно изменить переменной `SLON_FLUTTER_SDK`.
 
-## SDK
+Для подготовки iOS на этом Linux-ноутбуке `app/tool/xcross flutter doctor` запускает диагностику с установленными в `~/.cache/slon` Flutter, Swift и инструментами устройства, не меняя глобальный PATH. `app/tool/xcross flutter precache --mode all` заранее загружает доступные Flutter-артефакты. Сборка и подпись дополнительно требуют официальный Darwin SDK из Xcode и проверенный доступ Apple Developer; сама загрузка Flutter-артефактов не создаёт подписанное приложение. Общая инструкция настройки аккаунта находится в `~/.codex/apple-developer.md`. Подключённый iPhone также потребуется для проверки на устройстве.
 
-Используем Flutter **3.50.0 stable**, Dart **3.14.0**. Это версия,
-которой создан текущий проект (`app/.metadata`), совместимая с `pubspec.lock`.
-SDK находится вне репозитория: `~/.cache/slon/flutter`.
-`app/tool/flutter` вызывает этот SDK; другой путь задаётся через
-`SLON_FLUTTER_SDK`. Глобальный PATH менять не нужно.
+Android release требует `~/keys/slon-signing.properties` с параметрами существующего ключа подписи. Без этого файла сборка release APK или AAB завершится с ошибкой; debug-сборка доступна с отладочной подписью. Не помещайте файл настроек и ключ в репозиторий. Проверить поведение без настоящего ключа можно командой `python3 app/tool/test-android-signing.py` из корня проекта.
 
-Для установки SDK на новой машине:
+Из корня репозитория запустите `app/tool/install-linux`. Установщик собирает release, копирует приложение, Python backend и конфигурацию tmux в `~/.local/opt/slon-flutter` и создаёт ярлык **SLON**. Для работы должны быть установлены Python 3, tmux и Tabby в `~/.local/share/agent-terminal/tabby`. Настройки Tabby копируются при первой установке; при обновлении установленный конфиг сохраняется. Данные Tabby остаются в `~/.local/state/agent-terminal`.
 
-```bash
-mkdir -p "$HOME/.cache/slon/downloads"
-curl -fL --retry 3 \
-  https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/flutter_linux_3.50.0-stable.tar.xz \
-  -o "$HOME/.cache/slon/downloads/flutter_linux_3.50.0-stable.tar.xz"
-cd "$HOME/.cache/slon/downloads"
-echo '6ea2d806fd57269ae783e6788e2a81fc26eaad782f1e0d0ff38623bb765ff9f5  flutter_linux_3.50.0-stable.tar.xz' | sha256sum -c -
-# Продолжить только после успешной проверки; каталог flutter должен отсутствовать.
-tar -xf flutter_linux_3.50.0-stable.tar.xz -C "$HOME/.cache/slon"
-```
+При запуске приложение использует уже работающую сессию `agent-terminal/projects`; если её нет, создаёт её с установленной конфигурацией tmux и Tabby. Установка не завершает работающие процессы. Подключение телефона использует SSH: см. [server/HOST.md](../server/HOST.md).
 
-Версия и SHA256 взяты из [официального каталога релизов](https://storage.googleapis.com/flutter_infra_release/releases/releases_linux.json).
+Проверки: `./tool/flutter analyze` и `./tool/flutter test` из каталога `app`; серверные тесты запускаются из корня командой `python3 -m unittest discover -s tests`. Внесённые в xterm исправления находятся в `third_party/xterm` и описаны в `SLON_PATCHES.md` внутри этого каталога.
 
-## Системные зависимости
+На GNOME Wayland установщик включает расширение сохранения положения окна. Если GNOME ещё не обнаружил новое расширение, оно начнёт работать после следующего входа в сеанс. Изолированная проверка установленного приложения на виртуальном дисплее: `python3 app/tool/test-gnome-window-state.py --mode snap-right`; также доступны режимы `snap-left`, `drag`, `drag-sidebar`, `right`, `left`, `max`, `full`, `fast` и `offscreen` (восстановление после пропажи монитора). Проверка создаёт отдельную сессию GNOME и отдельный сокет tmux.
 
-Arch Linux:
+Проверка горячих клавиш в таком же изолированном GNOME: `python3 app/tool/test-gnome-shortcuts.py --mode picker`. Режимы `picker-terminal`, `picker-ru`, `close`, `order` и `preview` проверяют фокус терминала, русскую раскладку, подтверждение закрытия, порядок вкладок и отмену предварительного просмотра.
 
-```bash
-sudo pacman -S --needed clang cmake ninja pkgconf gtk3 gcc libsecret
-```
+Открытие файлов можно проверить в изолированном GNOME: `--mode open-real-file` и `--mode open-real-command` запускают системный просмотрщик PNG командами `xdg-open` и `open`, а `--mode open-file-link` и `--mode open-file-osc` проверяют нажатие на путь и ссылку на файл с пробелами через тестовый обработчик. Для проверки настоящего просмотрщика нужен GNOME Loupe.
 
-`libsecret` нужен Linux-реализации защищённого хранилища. Во время запуска
-также нужен доступный Secret Service, например GNOME Keyring.
-Для локального терминала в следующих этапах нужны Python 3 и tmux.
-Android SDK и Xcode для Linux-сборки не требуются.
+Режимы `interrupt` и `terminal-controls` проверяют, что Ctrl+C прерывает терминальную команду, а Ctrl+C и Ctrl+D передаются работающей в сыром режиме терминала программе.
 
-Официальные инструкции:
-[окружение Linux](https://docs.flutter.dev/platform-integration/linux/setup),
-[состав Linux bundle](https://docs.flutter.dev/platform-integration/linux/building).
+Режимы `context` и `context-inactive` проверяют правый клик по активной и фоновой вкладке, закрытие меню клавишей Escape и сохранение активной вкладки.
 
-## Команды из корня репозитория
+Режимы `paste`, `paste-image`, `copy`, `copy-multiline`, `open-program`, `open-link` и `open-link-long` проверяют системный буфер обмена, выделение и открытие ссылок. Для проверки первой строки перенесённой ссылки добавьте `SLON_TEST_FIRST_LINE=1`.
 
-```bash
-cd app
-./tool/flutter config --enable-linux-desktop
-./tool/flutter precache --linux
-./tool/flutter doctor -v
-./tool/flutter devices
-./tool/flutter pub get --enforce-lockfile
-./tool/flutter analyze --no-pub
-./tool/flutter test --no-pub
-./tool/flutter build linux --release --no-pub
-```
+Android можно проверить без телефона: `python3 app/tool/test-android-emulator.py` проверяет установку и обновление с подключением к временному SSH-серверу, `SLON_ANDROID_STRESS_FAST=1` добавляет быстрые перезапуски. `python3 app/tool/test-android-qr.py` проверяет сканирование QR камерой эмулятора и подключение; `SLON_ANDROID_DENY_CAMERA=1` дополнительно проверяет отказ и повторный запрос разрешения. Нужны Android Emulator, образ `system-images;android-35;google_apis;x86_64`, KVM, `qrencode`, `ffmpeg` и собранные APK. Оба инструмента используют временные AVD и tmux-сокеты, не затрагивая рабочую сессию.
 
-Результат: `app/build/linux/x64/release/bundle/`. Для переноса нужен весь
-каталог bundle, а не только исполняемый файл. Сборки и кэш не коммитятся.
+`SLON_ANDROID_RELAY_FALLBACK=1 python3 app/tool/test-android-emulator.py` проверяет подключение через предыдущий relay при недоступности текущего на временных SSH-серверах.
 
-Успешная компиляция не означает готовность компьютерного клиента:
-текущий код требует адаптации подключения, диктовки и платформенных каналов.
-До реализации изолированного режима проверки не подключать экспериментальное
-приложение к рабочей tmux-сессии: мобильный протокол умеет перехватывать управление.
+`SLON_ANDROID_TAKEOVER=1 python3 app/tool/test-android-emulator.py` проверяет передачу управления между локальным PTY-адаптером и Android, закрытие открытого сайдбара, возврат управления и сохранность содержимого терминала.
 
-## Проверка на этой машине
+`SLON_ANDROID_FULL_DESKTOP=1 python3 app/tool/test-android-emulator.py` дополнительно запускает установленный Linux Flutter в отдельной сессии GNOME и проверяет передачу управления между его окном и Android-эмулятором в обе стороны, включая плашку и кнопку возврата.
 
-Проверено 11.12.2026:
+`SLON_ANDROID_ADDRESS_RECOVERY=1 python3 app/tool/test-android-emulator.py` проверяет подтверждение ключа телефона и восстановление SSH на временном сервере. Из-за NAT эмулятора тест моделирует соответствие адресов и не проверяет реальный сетевой экран или смену адреса физического телефона.
 
-- Установлен Flutter 3.50.0 / Dart 3.14.0, SHA256 архива проверен.
-- Включена Linux-платформа, загружены её артефакты, создан `app/linux/`.
-  Application ID: `ru.bulat.slon`, исполняемый файл: `slon`.
-- `pub get --enforce-lockfile` выполнен; `pubspec.lock` сохранён без изменений.
-- `flutter analyze --no-pub`: замечаний нет.
-- `flutter test --no-pub`: 41 тест прошёл.
-- `flutter devices`: обнаружен Linux desktop x64.
-- Установлены clang 23.1.5, CMake 4.5.1 и ninja 1.13.2.
-  GTK, gcc, pkgconf и libsecret также доступны.
-- `flutter doctor -v`: Flutter и Linux toolchain проходят проверку.
-- `flutter build linux --release --no-pub`: успешно создан
-  `app/build/linux/x64/release/bundle/slon`.
-- `ldd` для исполняемого файла и библиотек bundle: все зависимости найдены.
+`SLON_ANDROID_HOST_IDENTITY=1 python3 app/tool/test-android-emulator.py` дополнительно проверяет обнаружение нового адреса и подпись компьютера, когда его SSH недоступен до восстановления телефона. `SLON_ANDROID_HOST_IDENTITY_REJECT=1` проверяет отказ при чужом ключе. Имена в этих сценариях задаются во временном эмуляторе через hosts, поэтому реальное mDNS они не проверяют.
 
-Окружение Linux-сборки подготовлено и проверено реальной release-сборкой.
-Функциональная адаптация компьютерного клиента выполняется по плану отдельно.
+`python3 app/tool/check-host-mdns.py ИНТЕРФЕЙС` отправляет один mDNS-запрос с указанного интерфейса и проверяет, отвечает ли компьютер своим IPv4-адресом. Проверка не меняет сетевые настройки; для неё на интерфейсе должен быть один глобальный IPv4-адрес. Она не заменяет проверку обнаружения с телефона.
 
-Отдельные замечания doctor: на этой машине не установлен Android SDK,
-не обнаружен Chrome по ожидаемому имени и отсутствует `eglinfo`.
-Android и web не входят в эту проверку. `eglinfo` нужен для диагностики
-графического драйвера; графический запуск приложения ещё не проверялся.
+`python3 app/tool/test-gnome-shortcuts.py --mode open-codex-real-file` проверяет одиночный клик по подписи ссылки Codex и открытие тестового PDF в GNOME Papers. Нужны GNOME, Papers и `ps2pdf`. Тест использует отдельные сеанс, tmux и синтетические базы Codex; пользовательские чаты не читает.
 
-## Отдельная установка
+`SLON_ANDROID_RECOVERY_UPGRADE=1 python3 app/tool/test-android-emulator.py` сначала подключает предыдущий APK, затем обновляет его и проверяет восстановление SSH с сохранённым ключом, когда прямое подключение недоступно.
 
-Из корня репозитория: `app/tool/install-linux`.
-Приложение устанавливается в `~/.local/opt/slon-flutter`, ярлык называется
-`SLON Flutter`, application ID: `ru.bulat.slon.flutter`.
-Основной ярлык SLON не заменяется.
+`SLON_ANDROID_RECOVERY_RELAY_FALLBACK=1 python3 app/tool/test-android-emulator.py` проверяет, что после отказа локального восстановления телефон использует сохранённый резервный relay. Оба SSH-сервера и проверка отказа временные, реальная сеть при этом не меняется.
 
-Добавлена передача сочетаний Ctrl+Tab, Ctrl+Shift+Tab, Ctrl+Alt+Tab,
-Ctrl+Shift+T/W/P/B, F2, Alt+цифра и Ctrl+Alt+цифра через терминал.
-Полная функциональная проверка этих сочетаний в подключённом Linux-клиенте
-ещё не выполнена. Компьютерный клиент теперь использует локальный PTY без SSH-профиля.
+`SLON_ANDROID_COLD_START=1 python3 app/tool/test-android-emulator.py` подключает Android к пустой тестовой среде с копией установленного runtime. Он проверяет создание tmux без рабочего окна, запуск Tabby, отсутствие старой терминальной панели, создание вкладки, ввод без повторного нажатия на терминал и переподключение. Это не проверка фактической перезагрузки компьютера.
 
-## Проверка взаимодействия с Linux
+`SLON_ANDROID_REVOKE_FIXTURE=1 python3 app/tool/test-android-qr.py` проверяет QR-привязку и отзыв работающего Android-клиента на отдельном SSH-сервере: после удаления его тестового ключа он теряет управление и не подключается после перезапуска, а второй тестовый SSH-клиент и сессия tmux продолжают работать. Системные SSH-ключи и реальные устройства не изменяются.
 
-Исправлены обработчик HTTP/HTTPS-ссылок (GTK открывает системный браузер),
-выделение без передачи кликов консольной программе, копирование
-Ctrl+Shift+C / Ctrl+Insert и контекстное меню. Ctrl+C остаётся терминальным.
-Добавлен тест вставки текста, изображения и копирования выделения.
-Все 43 Flutter-теста прошли.
+Для управляемой регистрации используйте `SLON_ANDROID_MANAGED_FIXTURE=1 python3 app/tool/test-android-qr.py`. Временный стенд запускает код менеджера и helper с отдельными файлами, заменяя системный polkit, firewall и reload SSH. Вместе с ним можно включить `SLON_ANDROID_CANCEL_FIXTURE=1` для проверки отмены или `SLON_ANDROID_LOST_ACK_FIXTURE=1` для проверки повторного подтверждения.
 
-В сервере восстановлена передача DBUS_SESSION_BUS_ADDRESS вместе с DISPLAY,
-WAYLAND_DISPLAY и XDG_RUNTIME_DIR новым процессам. Уже запущенные shell/Codex
-сохраняют старое окружение: автоматический запуск браузера проверять в новом
-процессе. Открытие ссылок кликом выполняется самим приложением.
-Полная ручная проверка взаимодействий с приложениями ОС остаётся отдельной проверкой.
+`SLON_ANDROID_MANAGED_FIXTURE=1 SLON_ANDROID_FORGET_FIXTURE=1 python3 app/tool/test-android-qr.py` проверяет возврат к сканированию после потерянного подтверждения и явного удаления ожидающего ключа с телефона.
 
-
-## Локальный компьютерный режим
-
-Linux использует `LocalConnection`: API вызывается локальным Python-процессом,
-терминал подключается через `server/local_pty.py`. SSH на компьютере больше
-не требуется. Режим выбирается автоматически; существующие сессии сохраняются.
-При отсутствии сессии создаётся локальная сессия. Ярлык вызывает `launch`,
-который указывает корень установленного исходного проекта через `SLON_REPO`.
-Перемещение исходного проекта требует повторного запуска установщика.
-
-Настройки на компьютере открывают параметры шрифта, боковой панели и справку
-по клавишам. Параметры сохраняются в `~/.config/slon/desktop.json`.
-Тест `tests/test_local_pty.py` проверяет ввод, resize и сохранение заданий
-после выхода клиента на отдельном tmux-сокете.
-
-## Возврат SSH (11.12.2026)
-
-Телефон снова использует `SlonConnection` и существующие SSH-профили.
-Компьютер сохраняет локальный PTY без SSH к самому себе.
-Экспериментальная HTTPS/WSS-служба и её QR-экраны удалены.
-QR поверх SSH остаётся отдельной задачей; подробности: [HOST.md](../server/HOST.md).
-Исправления выделения, буфера, оконных кнопок и мобильной прокрутки сохранены.
+`SLON_ANDROID_MANAGED_FIXTURE=1 SLON_ANDROID_CANCEL_FAIL_FIXTURE=1 python3 app/tool/test-android-qr.py` проверяет, что ошибка системного отката не подтверждается телефону как успешная отмена.

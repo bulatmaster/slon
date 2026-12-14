@@ -15,7 +15,8 @@ STATE = Path.home() / '.local/state/agent-terminal/notifications'
 
 
 def tmux(*args):
-    return subprocess.check_output(['tmux', '-L', 'agent-terminal', *args], text=True, timeout=3).strip()
+    # Keep empty trailing fields in pane metadata for existing tmux hooks.
+    return subprocess.check_output(['tmux', '-L', 'agent-terminal', *args], text=True, timeout=3).rstrip('\n')
 
 
 def context(target):

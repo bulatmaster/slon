@@ -1,8 +1,20 @@
 # Восстановление подключения телефона
 
-Код, службы и конфигурация находятся в Git. Единственное переносимое приватное
-состояние — вся папка `~/.ssh`, включая `config`, `known_hosts`, `authorized_keys`,
-ключ доступа к Caravan и подпапку `slon/`. Не помещать её в Git.
+Ниже приведена схема прежней установки с Caravan на этом ноутбуке. Для новых
+подключений и выбора другого relay используйте [инструкцию SLON](../server/HOST.md).
+Состояние устройств и выбранного relay не хранится целиком в Git или в `~/.ssh`.
+Для резервного копирования также нужны `~/.local/state/slon/` (реестр устройств
+и очередь отзыва), `~/.config/slon/` (профили и доверенные ключи relay),
+пользовательские настройки и данные Tabby в `~/.config/agent-terminal/` и
+`~/.local/state/agent-terminal/`, а также системный список телефонных ключей
+`/etc/ssh/slon_phone_authorized_keys` и действующие настройки SLON в `/etc/ssh/`
+и nftables. Папка `~/.ssh` содержит приватные ключи, в том числе ключ хоста
+`slon/`; сохраняйте её и остальные резервные копии защищённо, вне Git.
+
+Зашифрованные данные systemd для пароля relay привязаны к компьютеру; на другом
+компьютере настройте службу и пароль заново. Системные файлы нельзя просто
+переносить поверх существующих без проверки конфигурации и прав. Не удаляйте
+прежние ключи и доступы до проверки с каждого телефона.
 
 После клонирования репозитория и восстановления `~/.ssh`:
 
@@ -10,7 +22,7 @@
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes caravan true
 ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -J estatemarket-hetzner caravan true
 sudo python3 network/install.py
-python3 desktop/install-launcher.py
+app/tool/install-linux
 python3 network/check.py
 ```
 

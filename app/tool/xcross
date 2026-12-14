@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Use SLON's isolated iOS tooling without changing the user's global PATH.
+set -euo pipefail
+app_dir=$(cd -- "$(dirname -- "$0")/.." && pwd)
+xcross_bin="${SLON_XCROSS_BIN:-$HOME/.cache/slon/ios-build/xcross-v2.2.2/bin/xcross}"
+flutter_sdk="${SLON_FLUTTER_SDK:-$HOME/.cache/slon/flutter}"
+ios_tools="${SLON_IOS_TOOLS:-$HOME/.cache/slon/ios-build}"
+if [[ ! -x "$xcross_bin" ]]; then
+  printf 'xcross not found: %s\nSee ~/.codex/apple-developer.md.\n' "$xcross_bin" >&2
+  exit 1
+fi
+export SWIFTLY_HOME_DIR="${SWIFTLY_HOME_DIR:-$ios_tools/swiftly}"
+export SWIFTLY_BIN_DIR="${SWIFTLY_BIN_DIR:-$SWIFTLY_HOME_DIR/bin}"
+export SWIFTLY_TOOLCHAINS_DIR="${SWIFTLY_TOOLCHAINS_DIR:-$HOME/.local/share/swiftly/toolchains}"
+export PATH="$flutter_sdk/bin:$SWIFTLY_BIN_DIR:$ios_tools/device-venv/bin:$PATH"
+if [[ -d "$ios_tools/compat-lib" ]]; then
+  export LD_LIBRARY_PATH="$ios_tools/compat-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+if [[ "${1:-}" == flutter && ! -f pubspec.yaml ]]; then
+  cd "$app_dir"
+fi
+exec "$xcross_bin" "$@"
