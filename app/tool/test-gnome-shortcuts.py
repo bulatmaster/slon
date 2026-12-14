@@ -3,7 +3,7 @@
 import argparse,json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','paste','paste-image','copy','copy-multiline','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
+parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
 mode=parser.parse_args().mode
 repo=Path(__file__).resolve().parents[2]
 installed=Path.home()/'.local/opt/slon-flutter'
@@ -108,14 +108,19 @@ export default class Test extends Extension {
      mark('ru-typed');wait('go-back',()=>send([[14,down],[14,up]],()=>focus(120,110,ready),true));
     },true));
    } else if(mode.startsWith('copy')) {
-    focus(600,200,()=>{move(320,110);later(150,()=>{move(320,110);later(150,()=>{
+    mark('clicked');
+    const begin=()=>focus(600,200,()=>{move(320,110);later(150,()=>{move(320,110);later(150,()=>{
+     if(mode==='copy-shift') this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,down);
      this.pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
      let step=0;GLib.timeout_add(GLib.PRIORITY_DEFAULT,80,()=>{
       step++;move(320+step*20,110+(mode==='copy-multiline'?step*3:0));if(step<6)return GLib.SOURCE_CONTINUE;
       this.pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);
+      if(mode==='copy-shift') this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,up);
+      mark('drag-done');
       later(400,ready);return GLib.SOURCE_REMOVE;
      });
     });});});
+    wait('go-drag',begin);
   } else if(mode.startsWith('open-codex-')) {
    move(350,91);later(150,()=>{click();later(400,ready);});
   } else focus(mode.startsWith('open-link')||mode.startsWith('open-file-')?350:(mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?600:120,mode==='open-link-long'&&!GLib.getenv('SLON_TEST_FIRST_LINE')?128:(mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?200:110,ready);
@@ -212,7 +217,17 @@ try:
    if tmux('display-message','-p','-t','projects:0','#{pane_current_command}|#{pane_title}')=='codex|Chat | project': break
    time.sleep(.1)
   else: raise RuntimeError('Synthetic Codex terminal did not start: '+tmux('display-message','-p','-t','projects:0','#{pane_current_command}|#{pane_title}')+' / '+tmux('capture-pane','-p','-t','projects:0')[-800:])
- if mode.startswith('open-link') or mode in ('copy','copy-multiline'):
+ if mode == 'copy-program':
+  program=Path(os.environ['SLON_TEST_REPO'])/'tests/fixtures/mouse_selection_program.py'
+  subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-g','mouse','on'],check=True)
+  subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-g','set-clipboard','on'],check=True)
+  subprocess.run(['tmux','-L',env['SLON_SOCKET'],'send-keys','-t','projects:0',
+                  '/usr/bin/python3 '+shlex.quote(str(program)),'Enter'],check=True)
+  for _ in range(50):
+   if 'SLON_COPY_ABC' in tmux('capture-pane','-p','-t','projects:0'): break
+   time.sleep(.1)
+  else: raise RuntimeError('Mouse program did not start')
+ if mode.startswith('open-link') or mode in ('copy','copy-multiline','copy-shift'):
   value=('https://example.invalid/'+('a'*160) if mode=='open-link-long' else 'https://example.invalid/slon-test') if mode.startswith('open-link') else 'SLON_COPY_ABC'
   if mode=='copy-multiline': value+='\\\\nSECOND_LINE_X'
   if mode=='open-link-long':
@@ -356,6 +371,10 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
   if clipboard.poll() is not None: raise RuntimeError('Test clipboard could not start: '+clipboard.stderr.read().decode())
   verify=subprocess.run(['wl-paste','--no-newline','--type',mime],env=env,capture_output=True,timeout=5)
   if verify.returncode or verify.stdout!=data: raise RuntimeError('Test clipboard could not be read: '+verify.stderr.decode())
+ if mode.startswith('copy'):
+  (root/'go-drag').touch()
+  waitfile(root/'drag-done')
+  time.sleep(.5)
  shot('before'); initial=tmux('capture-pane','-p','-t','projects:0')
  if os.environ.get('SLON_TEST_CAPTURE')=='1':
   import shutil;shutil.copyfile(root/'screenshot-before.png','/tmp/slon-copy-debug.png')
@@ -441,7 +460,7 @@ finally:
  if shell.poll() is None: shell.terminate();shell.wait(timeout=10)
  subprocess.run(['tmux','-L',env['SLON_SOCKET'],'kill-server'],capture_output=True)
 ''')
-env={**os.environ,'HOME':str(root),'XDG_CONFIG_HOME':str(root/'config'),'XDG_DATA_HOME':str(root/'data'),'XDG_STATE_HOME':str(root/'state'),'XDG_RUNTIME_DIR':str(runtime),'GSETTINGS_BACKEND':'keyfile','GIO_USE_VFS':'local','NO_AT_BRIDGE':'1','GALLIUM_DRIVER':'llvmpipe','LIBGL_ALWAYS_SOFTWARE':'1','SLON_TEST_ROOT':str(root),'SLON_SHORTCUT_MODE':mode,'SLON_TEST_BINARY':str(binary),'SLON_TEST_RUNTIME':str(installed/'runtime'),'SLON_SHELL_VERSION':shell_version}
+env={**os.environ,'HOME':str(root),'XDG_CONFIG_HOME':str(root/'config'),'XDG_DATA_HOME':str(root/'data'),'XDG_STATE_HOME':str(root/'state'),'XDG_RUNTIME_DIR':str(runtime),'GSETTINGS_BACKEND':'keyfile','GIO_USE_VFS':'local','NO_AT_BRIDGE':'1','GALLIUM_DRIVER':'llvmpipe','LIBGL_ALWAYS_SOFTWARE':'1','SLON_TEST_REPO':str(repo),'SLON_TEST_ROOT':str(root),'SLON_SHORTCUT_MODE':mode,'SLON_TEST_BINARY':str(binary),'SLON_TEST_RUNTIME':str(installed/'runtime'),'SLON_SHELL_VERSION':shell_version}
 for key in ('WAYLAND_DISPLAY','DISPLAY','DBUS_SESSION_BUS_ADDRESS','XAUTHORITY'): env.pop(key,None)
 try:
  process=subprocess.Popen(['dbus-run-session','--','/usr/bin/python3',str(root/'driver.py')],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,start_new_session=True)

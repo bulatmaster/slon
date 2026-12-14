@@ -3,6 +3,8 @@
 Upstream: https://github.com/TerminalStudio/xterm.dart, pub.dev xterm 4.0.0.
 License retained in LICENSE. Only lib and package metadata are vendored.
 
+- Forward mouse drag and release to mouse-aware terminal programs, with Shift
+  reserved for terminal text selection.
 - Correct wheel button codes to 64..67 (upstream added the Shift modifier bit).
 - Disable the inner scrollable in alternate-screen mode so iOS bouncing physics
   cannot swallow touch drags intended for the outer terminal mouse-wheel handler.
