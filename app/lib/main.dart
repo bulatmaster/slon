@@ -1234,7 +1234,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             const Divider(height: 1),
             ListTile(
               leading: const Icon(Icons.settings_outlined),
-              title: Text(connection is LocalConnection ? 'Настройки' : 'Подключить компьютер'),
+              title: Text(connection is LocalConnection || connection.connected
+                  ? 'Настройки' : 'Подключить компьютер'),
               onTap: settings,
             ),
           ],

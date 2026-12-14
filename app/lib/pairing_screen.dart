@@ -167,44 +167,111 @@ class _PairingScreenState extends State<PairingScreen> {
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Подключить компьютер')),
-    body: Column(children: [
-      Expanded(child: scanning
-        ? (widget.scannerBuilder?.call(context, scan) ?? MobileScanner(
-            key: ValueKey(scannerAttempt),
-            onDetect: scan,
-            errorBuilder: (context, error) => Center(child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                const Text('Не удалось открыть камеру. Проверьте разрешение в настройках телефона.',
-                  textAlign: TextAlign.center),
-                const SizedBox(height: 12),
-                TextButton(onPressed: () => setState(() => scannerAttempt++),
-                  child: const Text('Повторить доступ к камере')),
-              ],
-            )),
-          ))
-        : failed
-          ? const Center(child: Icon(Icons.qr_code_scanner, size: 64))
-          : const Center(child: CircularProgressIndicator())),
-      Padding(padding: const EdgeInsets.all(24), child: Column(children: [
-        Text(status, textAlign: TextAlign.center),
-        if (code != null) Padding(padding: const EdgeInsets.only(top: 12),
-          child: SelectableText(code!, style: Theme.of(context).textTheme.headlineMedium)),
-        if (failed) Padding(padding: const EdgeInsets.only(top: 16), child: FilledButton(
-          onPressed: pendingProfile == null
-              ? () => setState(() { failed = false; scanning = true; })
-              : retryConfirmation,
-          child: Text(pendingProfile == null ? 'Сканировать снова' : 'Повторить подтверждение'),
-        )),
-        if (failed && pendingProfile != null) TextButton(
-          onPressed: cancelPending,
-          child: const Text('Отменить привязку'),
-        ),
-        if (failed && pendingProfile != null) TextButton(
-          onPressed: forgetPending,
-          child: const Text('Начать новую привязку'),
-        ),
-      ])),
-    ]),
+    body: scanning
+        ? Column(
+            children: [
+              Expanded(
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    (widget.scannerBuilder?.call(context, scan) ??
+                        MobileScanner(
+                          key: ValueKey(scannerAttempt),
+                          onDetect: scan,
+                          errorBuilder: (context, error) => Center(
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Text(
+                                  'Не удалось открыть камеру. Проверьте разрешение в настройках телефона.',
+                                  textAlign: TextAlign.center,
+                                ),
+                                const SizedBox(height: 12),
+                                TextButton(
+                                  onPressed: () =>
+                                      setState(() => scannerAttempt++),
+                                  child: const Text(
+                                    'Повторить доступ к камере',
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        )),
+                    IgnorePointer(
+                      child: LayoutBuilder(builder: (context, constraints) {
+                        final shortest = constraints.biggest.shortestSide;
+                        final size = (shortest * .65).clamp(0.0, 250.0);
+                        return Center(child: SizedBox.square(
+                          dimension: size,
+                          child: const DecoratedBox(decoration: BoxDecoration(
+                            border: Border.fromBorderSide(BorderSide(color: Colors.white, width: 3)),
+                            borderRadius: BorderRadius.all(Radius.circular(16)),
+                          )),
+                        ));
+                      }),
+                    ),
+                  ],
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.all(24),
+                child: Text(status, textAlign: TextAlign.center),
+              ),
+            ],
+          )
+        : Center(
+            child: SingleChildScrollView(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (!failed && code == null)
+                      const Padding(
+                        padding: EdgeInsets.only(bottom: 16),
+                        child: CircularProgressIndicator(),
+                      ),
+                    Text(status, textAlign: TextAlign.center),
+                    if (code != null)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 12),
+                        child: SelectableText(
+                          code!,
+                          style: Theme.of(context).textTheme.headlineMedium,
+                        ),
+                      ),
+                    if (failed)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 16),
+                        child: FilledButton(
+                          onPressed: pendingProfile == null
+                              ? () => setState(() {
+                                  failed = false;
+                                  scanning = true;
+                                })
+                              : retryConfirmation,
+                          child: Text(
+                            pendingProfile == null
+                                ? 'Сканировать снова'
+                                : 'Повторить подтверждение',
+                          ),
+                        ),
+                      ),
+                    if (failed && pendingProfile != null)
+                      TextButton(
+                        onPressed: cancelPending,
+                        child: const Text('Отменить привязку'),
+                      ),
+                    if (failed && pendingProfile != null)
+                      TextButton(
+                        onPressed: forgetPending,
+                        child: const Text('Начать новую привязку'),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
   );
 }
