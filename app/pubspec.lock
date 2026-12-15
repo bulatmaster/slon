@@ -109,10 +109,10 @@ packages:
     dependency: "direct main"
     description:
       name: dartssh2
-      sha256: "39359aceafcf5940b868249e3c9c6d86e4e0f989eec7417d033c943157c84c51"
+      sha256: "46ed08b006a0d941d96f120a2448b7cea0015db3e04544f3822bcf3720104174"
       url: "https://pub.dev"
     source: hosted
-    version: "4.1.0"
+    version: "4.3.0"
   equatable:
     dependency: transitive
     description:
@@ -506,6 +506,13 @@ packages:
     description: flutter
     source: sdk
     version: "0.0.0"
+  slon_ios:
+    dependency: "direct main"
+    description:
+      path: "packages/slon_ios"
+      relative: true
+    source: path
+    version: "0.1.0"
   source_span:
     dependency: transitive
     description:

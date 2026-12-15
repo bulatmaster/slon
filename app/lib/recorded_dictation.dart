@@ -9,11 +9,17 @@ import 'dictation.dart';
 class DictationAudio {
   static const _channel = MethodChannel('slon/platform');
 
-  Future<void> start() => _channel.invokeMethod<void>('startDictation');
+  Future<void> start() => _channel
+      .invokeMethod<void>('startDictation')
+      .timeout(const Duration(minutes: 2));
   Future<bool> stop() async =>
-      await _channel.invokeMethod<bool>('stopDictation') ?? false;
-  Future<String?> pendingPath() =>
-      _channel.invokeMethod<String>('pendingDictationPath');
+      await _channel
+          .invokeMethod<bool>('stopDictation')
+          .timeout(const Duration(seconds: 10)) ??
+      false;
+  Future<String?> pendingPath() => _channel
+      .invokeMethod<String>('pendingDictationPath')
+      .timeout(const Duration(seconds: 5));
   Future<void> discard() => _channel.invokeMethod<void>('discardDictation');
 
   Future<Uint8List> read() async {
@@ -81,10 +87,8 @@ class RecordedDictation extends Dictation {
     try {
       _pending = await audio.pendingPath() != null;
       _emit();
-    } on PlatformException {
-      // Recording can still be started again through the normal controls.
-    } on MissingPluginException {
-      // The native recording channel is unavailable on this platform.
+    } on Exception {
+      // A failed restore must still allow the recording controls to open.
     }
   }
 
@@ -111,9 +115,13 @@ class RecordedDictation extends Dictation {
       } else {
         _setStage(_Stage.recording);
       }
-    } on PlatformException catch (error) {
+    } on Exception catch (error) {
       if (!_disposed) {
-        onMessage(error.message ?? 'Не удалось включить микрофон.');
+        onMessage(
+          error is PlatformException
+              ? error.message ?? 'Не удалось включить микрофон.'
+              : 'Не удалось включить микрофон.',
+        );
       }
       _setStage(_Stage.idle);
     }
@@ -123,9 +131,13 @@ class RecordedDictation extends Dictation {
     _setStage(_Stage.stopping);
     try {
       _pending = await audio.stop();
-    } on PlatformException catch (error) {
+    } on Exception catch (error) {
       if (!_disposed) {
-        onMessage(error.message ?? 'Не удалось завершить запись.');
+        onMessage(
+          error is PlatformException
+              ? error.message ?? 'Не удалось завершить запись.'
+              : 'Не удалось завершить запись.',
+        );
       }
     }
     if (_pending &&
@@ -181,8 +193,14 @@ class RecordedDictation extends Dictation {
       await audio.discard();
       _pending = false;
       _draftApplied = false;
-    } on PlatformException catch (error) {
-      if (!_disposed) onMessage(error.message ?? 'Не удалось удалить запись.');
+    } on Exception catch (error) {
+      if (!_disposed) {
+        onMessage(
+          error is PlatformException
+              ? error.message ?? 'Не удалось удалить запись.'
+              : 'Не удалось удалить запись.',
+        );
+      }
     } finally {
       _setStage(_Stage.idle);
     }

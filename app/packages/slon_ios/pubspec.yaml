@@ -1,0 +1,14 @@
+name: slon_ios
+description: Native iOS integrations for SLON.
+version: 0.1.0
+publish_to: none
+environment:
+  sdk: ^3.12.0
+dependencies:
+  flutter:
+    sdk: flutter
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: SlonIosPlugin

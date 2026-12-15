@@ -1974,7 +1974,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             readOnly: !connection.controlling,
                             textStyle: TerminalStyle(
                               fontSize: fontSize,
-                              fontFamily: desktop ? 'Adwaita Mono' : 'monospace',
+                              fontFamily: desktop
+                                  ? 'Adwaita Mono'
+                                  : Platform.isIOS
+                                      ? 'DejaVu Sans Mono'
+                                      : 'monospace',
                               fontFamilyFallback: const ['Liberation Mono', 'monospace'],
                             ),
                             padding: const EdgeInsets.symmetric(

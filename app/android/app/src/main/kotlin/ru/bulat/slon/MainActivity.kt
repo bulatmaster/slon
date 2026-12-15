@@ -63,7 +63,7 @@ class MainActivity : FlutterActivity() {
                 BitmapFactory.decodeByteArray(raw, 0, raw.size, bounds)
                 require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Не удалось прочитать изображение" }
                 val options = BitmapFactory.Options().apply { inSampleSize = 1 }
-                while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 4096) options.inSampleSize *= 2
+                while (maxOf(bounds.outWidth, bounds.outHeight) / options.inSampleSize > 2048) options.inSampleSize *= 2
                 val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size, options)
                     ?: error("Не удалось открыть изображение")
                 val output = ByteArrayOutputStream()

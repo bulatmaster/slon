@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:slon/phone_route.dart';
 import 'package:slon/connection.dart';
@@ -214,10 +215,15 @@ void main() {
       final port = await freePort();
       final script = File('$key.command');
       await script.writeAsString('''#!/usr/bin/python3
-import json,os,time
+import base64,json,os,sys,time
 command=os.environ.get('SSH_ORIGINAL_COMMAND','')
 if command.startswith('api '):
  print(json.dumps({'result': {'windows': [], 'history': {}, 'recent': []}}),flush=True)
+elif command.startswith('image '):
+ request=json.loads(base64.urlsafe_b64decode(command.split()[1]))
+ data=sys.stdin.buffer.read(request['size'])
+ valid=len(data)==request['size'] and data[0]==13 and data[-1]==29
+ print(json.dumps({'result': {'ok': True}} if valid else {'error': 'Invalid upload'}),flush=True)
 elif command == 'watch':
  print(json.dumps({'device': 'desktop'}),flush=True); time.sleep(30)
 else:
@@ -251,6 +257,10 @@ else:
     expect(connection.connected, isTrue, reason: connection.message);
     expect(connection.route, 'Через сервер');
     expect(stages, isNot(contains('Проверка локальной сети…')));
+    final photo = Uint8List(5 * 1024 * 1024);
+    photo[0] = 13;
+    photo[photo.length - 1] = 29;
+    await connection.attachImage(photo, '@1').timeout(const Duration(seconds: 15));
     connection.disconnect();
     connection.profile = {...connection.profile!, 'jumpPort': relayPort,
       'jumpFingerprint': 'SHA256:${'a' * 43}'};
@@ -265,6 +275,7 @@ else:
     expect(connection.connected, isTrue, reason: connection.message);
     expect(connection.route, 'Локальная сеть');
     expect(connection.recoveryCalls, 1);
+    await connection.attachImage(photo, '@1').timeout(const Duration(seconds: 15));
     connection.disconnect();
     connection.profile = {...connection.profile!, 'hostFingerprint': 'SHA256:${'a' * 43}'};
     await connection.connect();
