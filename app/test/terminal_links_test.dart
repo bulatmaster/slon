@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'dart:io';
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -44,26 +44,6 @@ class ActivityConnection extends SlonConnection {
 }
 
 void main() {
-  test('underlined link text can be identified without guessing its destination', () {
-    final terminal = Terminal()..resize(100, 24);
-    terminal.write('• \x1b[4;38;2;137;180;250mСкачать карточку ООО (PDF)\x1b[0m');
-    expect(terminalLinkAt(terminal, const CellOffset(6, 0), allowLocalFiles: true), isNull);
-    expect(terminalLinkLabelAt(terminal, const CellOffset(6, 0)), 'Скачать карточку ООО (PDF)');
-    expect(terminalLinkLabelAt(terminal, const CellOffset(0, 0)), isNull);
-  });
-  test('underlined label is reconstructed across terminal rows', () {
-    final terminal = Terminal()..resize(20, 24);
-    const label = 'Открыть подробный документ PDF';
-    terminal.write('\x1b[4m$label\x1b[0m');
-    expect(terminalLinkLabelAt(terminal, const CellOffset(5, 0)), label);
-    expect(terminalLinkLabelAt(terminal, const CellOffset(5, 1)), label);
-  });
-  test('underlined label survives tmux redraw across full-width rows', () {
-    final terminal = Terminal()..resize(20, 24);
-    terminal.write('\x1b[4m12345678901234567890\r\ncontinued\x1b[0m');
-    expect(terminalLinkLabelAt(terminal, const CellOffset(5, 0)), '12345678901234567890continued');
-    expect(terminalLinkLabelAt(terminal, const CellOffset(5, 1)), '12345678901234567890continued');
-  });
   test('Terminal responses and mouse reports do not count as input activity', () {
     final connection = ActivityConnection();
     connection.terminal.write('\x1b[6n\x1b[?1000h');
@@ -237,20 +217,12 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('Desktop resolves a Codex underlined label before opening it', (tester) async {
+  testWidgets('Desktop sends a click on underlined menu text to the terminal', (tester) async {
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
-    final root = Directory.systemTemp.createTempSync('slon-codex-link-');
-    addTearDown(() => root.deleteSync(recursive: true));
-    Directory('${root.path}/server').createSync();
-    File('${root.path}/server/codex_links.py').writeAsStringSync('''
-import json,sys
-r=json.loads(sys.stdin.readline())
-print(json.dumps({'uri': 'file:///tmp/test.pdf' if r == {'pane':'%1','label':'Скачать PDF'} else None}))
-''');
-    final connection = ConnectedLocalTerminal(root: root.path)..windows = [
-      {'id': '@1', 'pane': '%1', 'title': 'Chat', 'group': 'Project', 'active': true},
-    ];
+    final connection = ConnectedLocalTerminal();
+    final sent = <String>[];
+    connection.terminal.onOutput = sent.add;
     const channel = MethodChannel('slon/desktop');
     final opened = <String>[];
     tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, (call) async {
@@ -260,16 +232,15 @@ print(json.dumps({'uri': 'file:///tmp/test.pdf' if r == {'pane':'%1','label':'С
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel, null));
     await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
     await tester.pump();
-    connection.terminal.write('\x1b[2;4H\x1b[4mСкачать PDF\x1b[0m');
+    connection.terminal.write('\x1b[?1000h\x1b[?1006h\x1b[2;4H\x1b[4mResume session\x1b[0m');
     await tester.pump();
     final render = tester.state<TerminalViewState>(find.byType(TerminalView)).renderTerminal;
     final point = render.localToGlobal(render.getOffset(const CellOffset(6, 1)) + render.cellSize.center(Offset.zero));
-    await tester.runAsync(() async {
-      await tester.tapAt(point);
-      await Future<void>.delayed(const Duration(milliseconds: 300));
-    });
-    await tester.pump();
-    expect(opened, ['file:///tmp/test.pdf']);
+    await tester.tapAt(point, kind: PointerDeviceKind.mouse);
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(sent, contains(startsWith('\x1b[<')));
+    expect(opened, isEmpty);
+    expect(find.text('Не удалось определить адрес ссылки'), findsNothing);
     await tester.pumpWidget(const SizedBox());
   });
 }

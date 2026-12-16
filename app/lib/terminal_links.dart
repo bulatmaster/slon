@@ -127,48 +127,6 @@ final _urlPattern = RegExp(r'''https?://[^\s<>"']+''', caseSensitive: false);
 final _filePattern = RegExp(r'''(?:file://[^\s<>"']+|/[^\s<>"']+)''', caseSensitive: false);
 final _trailingPunctuation = RegExp(r'[.,;!]+$');
 
-/// Return an underlined label when the terminal has no actual OSC 8 target.
-/// The caller may use an optional, application-specific resolver; the label
-/// alone must never be treated as a URL or a file path.
-String? terminalLinkLabelAt(Terminal terminal, CellOffset at) {
-  final lines = terminal.buffer.lines;
-  if (at.y < 0 || at.y >= lines.length || at.x < 0 || at.x >= lines[at.y].length) return null;
-  final line = lines[at.y];
-  final color = line.getForeground(at.x);
-  bool marked(int y, int x) => (lines[y].getAttributes(x) & CellFlags.underline) != 0 &&
-      lines[y].getForeground(x) == color;
-  if (!marked(at.y, at.x)) return null;
-  var first = at.y, last = at.y, start = at.x, end = at.x + 1;
-  while (start > 0 && marked(first, start - 1)) { start--; }
-  while (end < lines[last].length && marked(last, end)) { end++; }
-  // tmux may redraw a wrap without preserving the wrap flag. Continue only
-  // where the same underline and color touch both sides of the row boundary.
-  while (start == 0 && first > 0 && lines[first - 1].length > 0 &&
-      marked(first - 1, lines[first - 1].length - 1) && at.y - first < 512) {
-    first--;
-    start = lines[first].length;
-    while (start > 0 && marked(first, start - 1)) { start--; }
-  }
-  while (end == lines[last].length && last + 1 < lines.length &&
-      lines[last + 1].length > 0 && marked(last + 1, 0) && last - at.y < 512) {
-    last++;
-    end = 0;
-    while (end < lines[last].length && marked(last, end)) { end++; }
-  }
-  final text = StringBuffer();
-  for (var y = first; y <= last; y++) {
-    final from = y == first ? start : 0;
-    final to = y == last ? end : lines[y].length;
-    for (var x = from; x < to; x++) {
-      final cp = lines[y].getCodePoint(x);
-      if (cp != 0) text.writeCharCode(cp);
-    }
-    if (text.length > 512) return null;
-  }
-  final label = text.toString().trim();
-  return label.isEmpty || label.length > 512 ? null : label;
-}
-
 String _trimLink(String value) {
   value = value.replaceFirst(_trailingPunctuation, '');
   for (final (open, close) in const [('(', ')'), ('[', ']'), ('{', '}')]) {

@@ -79,7 +79,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   final scaffold = GlobalKey<ScaffoldState>();
   final terminalView = GlobalKey<TerminalViewState>();
   final terminalFocus = FocusNode();
-  final desktopTerminalController = TerminalController(suspendPointerInput: true);
+  final desktopTerminalController = TerminalController();
   final terminalScroll = ScrollController();
   final activeDrawerRow = GlobalKey();
   String? lastSidebarActiveId;
@@ -432,51 +432,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       return;
     }
     final cell = render.getCellOffset(render.globalToLocal(event.position));
-    var url = terminalLinkAt(connection.terminal, cell,
+    final url = terminalLinkAt(connection.terminal, cell,
         allowLocalFiles: defaultTargetPlatform == TargetPlatform.linux && connection is LocalConnection);
-    var unresolvedLabel = false;
-    if (url == null && defaultTargetPlatform == TargetPlatform.linux && connection is LocalConnection) {
-      final label = terminalLinkLabelAt(connection.terminal, cell);
-      final current = connection.current;
-      final pane = current?['pane'], window = current?['id'];
-      if (label != null && pane is String && window is String) {
-        unresolvedLabel = true;
-        try {
-          final local = connection as LocalConnection;
-          final process = await Process.start('/usr/bin/python3', ['${local.root}/server/codex_links.py'])
-              .timeout(const Duration(seconds: 2));
-          String output;
-          try {
-            process.stdin.writeln(jsonEncode({'pane': pane, 'label': label}));
-            await process.stdin.close();
-            unawaited(process.stderr.drain<void>());
-            output = await utf8.decoder.bind(process.stdout).join().timeout(const Duration(seconds: 2));
-            if (await process.exitCode.timeout(const Duration(seconds: 2)) != 0) {
-              throw const FormatException('Link resolver failed');
-            }
-          } finally {
-            process.kill();
-          }
-          if (!mounted || !connection.controlling || connection.current?['id'] != window ||
-              connection.current?['pane'] != pane || ModalRoute.of(context)?.isCurrent != true) {
-            return;
-          }
-          final response = jsonDecode(output);
-          final candidate = response is Map && response['uri'] is String ? Uri.tryParse(response['uri'] as String) : null;
-          if (candidate != null && ((candidate.scheme == 'file' &&
-              (candidate.host.isEmpty || candidate.host == 'localhost') && candidate.path.startsWith('/') &&
-              !candidate.hasQuery && !candidate.hasFragment) ||
-              ((candidate.scheme == 'http' || candidate.scheme == 'https') && candidate.host.isNotEmpty))) {
-            url = candidate;
-          }
-        } catch (_) {
-          // Codex is optional; a changed or unavailable database only disables
-          // resolution of labels that did not carry an actual terminal URL.
-        }
-      }
-    }
     if (url == null) {
-      if (unresolvedLabel && mounted) notice('Не удалось определить адрес ссылки');
       if (defaultTargetPlatform == TargetPlatform.linux) { terminalFocus.requestFocus(); return; }
       openTerminalKeyboard();
       return;
