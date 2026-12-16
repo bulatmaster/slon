@@ -134,6 +134,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(activity, 0)
         self.assertLessEqual(activity, int(time.time()))
 
+    def test_chat_redraw_does_not_override_messages_or_input(self):
+        wid = self.first['id']
+        with patch.object(server, 'codex_activity', return_value={wid: 100}), \
+             patch.object(server, 'terminal_activity', return_value={wid: 200}):
+            self.assertEqual(server.windows()[0]['lastActivity'], 100)
+            server.tmux('set-option', '-w', '-t', wid, '@slon_input_activity', '150.5')
+            self.assertEqual(server.windows()[0]['lastActivity'], 150.5)
+            server.tmux('split-window', '-d', '-t', wid, 'sleep 30')
+            self.assertEqual(server.windows()[0]['lastActivity'], 200)
+
     def test_activity_in_a_nonselected_pane_counts_for_its_window(self):
         pane = server.tmux('split-window', '-d', '-P', '-F', '#{pane_id}',
                            '-t', self.first['pane'], 'bash --noprofile --norc')

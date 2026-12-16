@@ -38,6 +38,9 @@ def codex_activity(rows, codex_dir=None):
             cwd = row['cwd']
             title = row['paneTitle'].removesuffix(' | ' + Path(cwd).name)
             ids = by_key.get((cwd, title), set())
+            # A running turn adds a rotating braille glyph to the pane title.
+            if not ids and len(title) > 2 and 0x2800 <= ord(title[0]) <= 0x28ff and title[1] == ' ':
+                ids = by_key.get((cwd, title[2:]), set())
             if len(ids) == 1:
                 matched[row['id']] = next(iter(ids))
         counts = Counter(matched.values())

@@ -229,6 +229,12 @@ try:
    time.sleep(.1)
   else: raise RuntimeError('Synthetic Codex terminal did not start: '+tmux('display-message','-p','-t','projects:0','#{pane_current_command}|#{pane_title}')+' / '+tmux('capture-pane','-p','-t','projects:0')[-800:])
  if mode == 'copy-program':
+  # Simulate Tabby's override before applying the production SLON binding.
+  tmux('bind-key','-T','root','MouseDrag1Pane','copy-mode','-M')
+  config=(Path(os.environ['SLON_TEST_REPO'])/'desktop/tmux.conf').read_text()
+  drag=next(line for line in config.split('tabby.tmux',1)[1].splitlines()
+            if line.startswith('bind -T root MouseDrag1Pane '))
+  subprocess.run(['tmux','-L',env['SLON_SOCKET'],'source-file','-'],input=drag+'\\n',text=True,check=True)
   program=Path(os.environ['SLON_TEST_REPO'])/'tests/fixtures/mouse_selection_program.py'
   subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-g','mouse','on'],check=True)
   subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-g','set-clipboard','on'],check=True)

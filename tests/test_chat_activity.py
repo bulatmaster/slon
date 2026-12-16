@@ -67,6 +67,8 @@ class ChatActivityTest(unittest.TestCase):
                 dict(id='@3', command='bash', cwd='/projects/a', paneTitle='Chat name | a'),
             ]
             self.assertEqual(codex_activity(rows, root), {'@1': 120})
+            rows[0]['paneTitle'] = '⠧ Chat name | a'
+            self.assertEqual(codex_activity(rows, root), {'@1': 120})
             with closing(sqlite3.connect(root / 'thread_history_1.sqlite')) as db:
                 db.execute('INSERT INTO thread_items VALUES (?, ?, ?)',
                            ('thread1', 'agentMessage', 999999999999999999))

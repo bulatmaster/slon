@@ -227,6 +227,11 @@ def windows(include_activity=True, include_panes=False):
         input_activity = row['inputActivity']
         codex_time = activity.get(row['id'], 0)
         output_time = output_activity.get(row['id'], 0)
+        # Full-screen redraws can look like new lines in every background chat.
+        # Prefer actual messages when they cover the whole window. Other panes
+        # and unidentified programs still need the terminal output fallback.
+        if isinstance(codex_time, int) and codex_time > 0 and len(activity_panes[row['id']]) == 1:
+            output_time = 0
         try:
             input_time = float(input_activity)
             if not math.isfinite(input_time) or not 0 < input_time <= 253402300799:
