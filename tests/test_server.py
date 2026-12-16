@@ -333,6 +333,28 @@ class ServerTest(unittest.TestCase):
             self.assertEqual(copied, [data])
             calls.assert_any_call('send-keys', '-t', self.first['pane'], 'C-v')
 
+    def test_image_upload_x11(self):
+        data = b'\x89PNG\r\n\x1a\n' + b'test'
+        original_run = subprocess.run
+        copied = []
+        def run(args, **kwargs):
+            if args[0] == 'systemctl':
+                return subprocess.CompletedProcess(args, 0, 'DISPLAY=:1\nXDG_SESSION_TYPE=x11', '')
+            if args[0] == 'xclip':
+                self.assertEqual(args[1:], ['-selection', 'clipboard', '-t', 'image/png', '-i'])
+                self.assertEqual(kwargs['stderr'], subprocess.DEVNULL)
+                self.assertEqual(kwargs['stdout'], subprocess.DEVNULL)
+                copied.append(kwargs['input'])
+                return subprocess.CompletedProcess(args, 0, b'', b'')
+            return original_run(args, **kwargs)
+        with patch.object(server.subprocess, 'run', side_effect=run), \
+             patch.object(server, 'tmux', wraps=server.tmux) as calls:
+            result = server.image_upload(dict(token='test-owner', size=len(data),
+                                             id=self.first['id']), io.BytesIO(data))
+            self.assertTrue(result['ok'])
+            self.assertEqual(copied, [data])
+            calls.assert_any_call('send-keys', '-t', self.first['pane'], 'C-v')
+
     def test_dictation_queues_the_complete_draft_before_acknowledging(self):
         words = 'Первая фраза и последние слова'
         data = words.encode()
@@ -378,7 +400,7 @@ class ServerTest(unittest.TestCase):
         paths = []
         original = subprocess.Popen
         def start(args, **kwargs):
-            self.assertEqual(args[:2], [str(Path.home() / '.local/bin/dictate'), 'transcribe'])
+            self.assertEqual(args[:2], [str(Path(server.__file__).resolve().with_name('speech.py')), 'transcribe'])
             recording = Path(args[2])
             self.assertEqual(recording.read_bytes(), audio)
             self.assertEqual(kwargs['env']['TMPDIR'], str(recording.parent))

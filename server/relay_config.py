@@ -6,7 +6,7 @@ import re
 
 CONFIG = Path(os.environ.get('SLON_RELAY_CONFIG', Path.home() / '.config/slon/relay.json'))
 DEFAULT = {'version': 1, 'target': 'caravan', 'port': None, 'identity': '',
-           'jump': 'estatemarket-hetzner', 'remotePort': 22058, 'knownHosts': '',
+           'jump': '', 'remotePort': 22058, 'knownHosts': '',
            'fingerprint': '', 'secretId': '', 'serviceId': ''}
 
 
@@ -45,11 +45,14 @@ def validate(value):
     return {key: result[key] for key in DEFAULT}
 
 
+LEGACY_UNIT = Path('/etc/systemd/system/caravan-reverse-ssh.service')
+
+
 def load(path=CONFIG):
     try:
         return validate(json.loads(Path(path).read_text()))
     except FileNotFoundError:
-        return dict(DEFAULT)
+        return dict(DEFAULT) if LEGACY_UNIT.is_file() else None
 
 
 def options(config, *, jump=None):

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+set -eu
+cd "$HOME/.local/opt/slon-flutter"
+failed=0
+for tool in tmux python3 ffmpeg curl ssh ssh-keygen pkexec secret-tool xclip wl-copy notify-send xdg-open systemctl; do
+  command -v "$tool" >/dev/null || { echo "Missing $tool"; failed=1; }
+done
+for tool in nft sshd runuser ip; do
+  [[ -x /usr/bin/$tool || -x /usr/sbin/$tool ]] || { echo "Missing $tool"; failed=1; }
+done
+ldd -r ./slon 2>&1 | grep -E 'not found|undefined symbol' && failed=1
+runtime/bin/whisper-cli --help >/dev/null 2>&1 || failed=1
+python3 runtime/server/speech.py status
+python3 runtime/server/connectivity_status.py
+[[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || echo 'Open SLON from the graphical desktop'
+[[ -x /usr/local/libexec/agent-terminal-pageout ]] || echo 'Optional pageout helper missing'
+[[ $failed == 0 ]] && echo 'SLON dependencies OK'
+exit "$failed"

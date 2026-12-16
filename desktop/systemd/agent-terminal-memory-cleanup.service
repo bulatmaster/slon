@@ -3,4 +3,4 @@ Description=Thaw sleeping agents whose terminal was closed
 
 [Service]
 Type=oneshot
-ExecStart=/usr/bin/python3 %h/Projects/_environment/slon/desktop/memory.py cleanup
+ExecStart=/usr/bin/python3 %h/.local/opt/slon-flutter/runtime/server/memory.py cleanup

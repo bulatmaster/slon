@@ -38,6 +38,21 @@ class Relay:
 
 
 class DeviceRelayTest(unittest.TestCase):
+    def test_local_only_revoke_skips_relay(self):
+        with tempfile.TemporaryDirectory() as directory:
+            registry = DeviceRegistry(Path(directory) / 'devices')
+            pending = PendingRelayRemovals(Path(directory) / 'pending')
+            device = registry.add('Phone', key(17))
+            registry.set_relay(device['id'], None)
+            sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'server'))
+            import device_cli
+            with patch.object(device_cli.subprocess, 'run', return_value=SimpleNamespace(stdout='{"ok":true}')), \
+                    patch.object(device_cli.relay_manager, 'change_key') as remote:
+                device_cli.revoke_device(device['id'], registry, pending)
+                remote.assert_not_called()
+            self.assertEqual(pending.list(), [])
+            self.assertEqual(registry.list(), [])
+
     def test_interruption_after_local_revoke_keeps_remote_cleanup_durable(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

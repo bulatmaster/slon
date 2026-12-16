@@ -25,8 +25,8 @@ class FlutterTabbyStartupTest(unittest.TestCase):
                                   capture_output=True, check=check, timeout=15)
         with tempfile.TemporaryDirectory(prefix='slon-sidebar-config-') as directory:
             config = Path(directory) / 'tmux.conf'
-            contents = (repo / 'desktop/tmux.conf').read_text().replace('/home/bulat/', str(Path.home()) + '/')
-            config.write_text(contents)
+            contents = (repo / 'desktop/tmux.conf').read_text().replace('@SLON_HOME@/', str(Path.home()) + '/')
+            config.write_text(contents.replace('@SLON_DESKTOP@', str(repo / 'desktop')))
             client = None
             master = slave = None
             try:

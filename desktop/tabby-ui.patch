@@ -227,7 +227,7 @@ index 0000000..73a47cf
 +			return
 +		}
 +		home, _ := os.UserHomeDir()
-+		args := append([]string{filepath.Join(home, "Projects/_environment/slon/desktop/memory.py"), a.Action}, ids...)
++		args := append([]string{filepath.Join(home, ".local/opt/slon-flutter/runtime/server/memory.py"), a.Action}, ids...)
 +		// Child inherits this daemon's tmux socket; pageout never blocks the UI loop.
 +		go func() {
 +			out, err := exec.Command("python3", args...).CombinedOutput()

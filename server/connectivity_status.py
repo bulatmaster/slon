@@ -16,7 +16,8 @@ def status():
     except OSError:
         pass
     try:
-        result['relay'] = probe_running_tunnel(relay_config.load())
+        config = relay_config.load()
+        result['relay'] = bool(config and probe_running_tunnel(config))
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     return result

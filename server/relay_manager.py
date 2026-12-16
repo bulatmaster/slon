@@ -30,13 +30,13 @@ def current_credentials_for(relay):
         if not isinstance(service_id, str) or not re.fullmatch(r'[0-9a-f]{20}', service_id):
             raise ValueError('Invalid relay service identifier')
         latest = relay_config.validate(json.loads((root / (service_id + '.json')).read_text()))
-        if all(original[field] == latest[field] for field in identity):
+        if latest and all(original[field] == latest[field] for field in identity):
             return latest
     except (OSError, ValueError, KeyError, TypeError):
         pass
     try:
         latest = current()
-        if all(original[field] == latest[field] for field in identity):
+        if latest and all(original[field] == latest[field] for field in identity):
             return latest
     except (OSError, ValueError):
         pass
@@ -50,6 +50,8 @@ def change_key(action, device_id, key=None, *, relay=None, resolve_credentials=T
         config = current_credentials_for(relay)
     else:
         config = relay_config.validate(relay)
+    if not config:
+        raise ValueError('Сначала настройте сервер для подключения')
     script = (Path(__file__).with_name('relay_authorize.py')).read_text()
     is_nonroot = '@' in config['target'] and not config['target'].startswith('root@')
     command = ('sudo -n /usr/local/lib/slon/relay_authorize.py' if is_nonroot
@@ -66,6 +68,8 @@ def change_key(action, device_id, key=None, *, relay=None, resolve_credentials=T
 
 def route(*, relay=None):
     config = relay_config.validate(relay) if relay is not None else current()
+    if not config:
+        raise ValueError('Сначала настройте сервер для подключения')
     args = relay_config.options(config, jump='') + ['-G', config['target']]
     result = subprocess.run(args, text=True, capture_output=True, timeout=5, check=True)
     settings = {}

@@ -1,5 +1,5 @@
 # Only shells opened by the dedicated agent-terminal tmux server use this file.
-source "$HOME/.bashrc"
+if [[ -r "$HOME/.bashrc" ]]; then source "$HOME/.bashrc"; fi
 _slon_private_bin="$HOME/.local/opt/slon-flutter/runtime/bin"
 case ":$PATH:" in
     *":$_slon_private_bin:"*) ;;

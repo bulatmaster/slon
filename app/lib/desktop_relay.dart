@@ -5,7 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'desktop_helpers.dart';
 
 class DesktopRelayDialog extends StatefulWidget {
-  const DesktopRelayDialog({super.key, required this.root, this.ensureHelpers = ensureDesktopHelpers});
+  const DesktopRelayDialog({super.key, required this.root, this.ensureHelpers = ensureDesktopPairingHelpers});
   final String root;
   final Future<void> Function(String) ensureHelpers;
   @override
@@ -24,7 +24,7 @@ class _DesktopRelayDialogState extends State<DesktopRelayDialog> {
   Process? process;
   bool busy = false, done = false, clearPassword = false;
   String? status;
-  String currentServer = 'Caravan';
+  String currentServer = File('/etc/systemd/system/caravan-reverse-ssh.service').existsSync() ? 'Caravan' : 'не настроен';
 
   @override
   void initState() {

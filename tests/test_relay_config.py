@@ -43,7 +43,12 @@ class RelayConfigurationTest(unittest.TestCase):
 
     def test_existing_installations_keep_caravan_and_invalid_targets_fail(self):
         with tempfile.TemporaryDirectory() as directory:
-            config = relay_config.load(Path(directory) / 'missing')
+            with patch.object(relay_config, 'LEGACY_UNIT', Path(directory) / 'absent'):
+                self.assertIsNone(relay_config.load(Path(directory) / 'missing'))
+            legacy = Path(directory) / 'legacy'
+            legacy.touch()
+            with patch.object(relay_config, 'LEGACY_UNIT', legacy):
+                config = relay_config.load(Path(directory) / 'missing')
             self.assertEqual(config['target'], 'caravan')
             self.assertEqual(config['remotePort'], 22058)
             for change in ({'target': '-oProxyCommand=bad'}, {'target': 'a\ncommand'},

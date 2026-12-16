@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Package the release bundle and runtime allowlist, never a user's installation.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+engines=$(realpath "${1:?build-engines output directory}")
+version=$(awk '/^version:/{print $2}' app/pubspec.yaml)
+name="SLON-Ubuntu-amd64-$version"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+out="$work/$name"
+mkdir -p "$out"/{app/{tool,prebuilt},assets,desktop/systemd,network,server} outputs
+cp packaging/{AGENTS.md,install.sh,doctor} "$out/"
+cp app/tool/{install-linux,install-tabby-config.py} "$out/app/tool/"
+cp -a app/build/linux/x64/release/bundle "$out/app/prebuilt/"
+patchelf --set-rpath '$ORIGIN' "$out/app/prebuilt/bundle/lib/libflutter_secure_storage_linux_plugin.so"
+cp -a "$engines"/{licenses,tabby,whisper-cli,whisper-cli-avx2,pageout} "$out/app/prebuilt/"
+cp assets/icon.png "$out/assets/"
+cp desktop/{bashrc,tmux.conf,tabby.yaml,xdg-open,open} "$out/desktop/"
+cp desktop/systemd/agent-terminal-memory-cleanup.* "$out/desktop/systemd/"
+cp server/*.py "$out/server/"
+cp network/{install,tunnel,device_admin,device_authorizations,ssh_policy,address_challenge,address_policy,address_listener,address_service,address_setup,relay_service_admin}.py "$out/network/"
+cp network/{sshd_config.in,slon-lan.nft,slon-lan-ssh.service,slon-address-recovery.service} "$out/network/"
+# Only --device-manager-only is used on new installations.
+sed -i 's/^AllowUsers .*/AllowUsers {user}@127.0.0.1/' "$out/network/sshd_config.in"
+sed -i 's/ip saddr != { .* }/ip saddr != { 127.0.0.1 }/' "$out/network/slon-lan.nft"
+# No Tabby demos, developer tools, or installation scripts.
+find "$out/app/prebuilt/tabby/scripts" -type f ! -name '_config_path.sh' ! -name 'ensure-daemon.sh' \
+  ! -name 'signal-daemon.sh' ! -name 'hook-notify.sh' ! -name 'osc52-copy' ! -name 'tabby-*.sh' -delete
+(cd "$out" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS)
+tar --owner=0 --group=0 -C "$work" -czf "outputs/$name.tar.gz" "$name"
+(cd outputs && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")

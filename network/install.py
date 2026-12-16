@@ -59,7 +59,7 @@ def merge_phone_keys(existing, imported):
     return '\n'.join(lines) + ('\n' if lines else '')
 
 
-def render(user, home, repo):
+def render(user, home, repo, *, legacy=True):
     # Keep generated sshd/systemd commands unambiguous.
     for value in (user, str(home), str(repo)):
         if not re.fullmatch(r'[A-Za-z0-9_./-]+', value):
@@ -67,18 +67,20 @@ def render(user, home, repo):
     installed = Path(home) / '.local/opt/slon-flutter/runtime/server/slon.py'
     server = installed if installed.is_file() else Path(repo) / 'server/slon.py'
     variables = dict(user=user, home=home, repo=repo, server=server)
-    return {
+    configs = {
         '/etc/ssh/sshd_config_slon': (HERE / 'sshd_config.in').read_text().format(**variables),
         '/etc/ssh/slon-lan.nft': (HERE / 'slon-lan.nft').read_text(),
         '/etc/systemd/system/slon-lan-ssh.service': (HERE / 'slon-lan-ssh.service').read_text(),
-        '/etc/systemd/system/caravan-reverse-ssh.service':
-            (HERE / 'caravan-reverse-ssh.service.in').read_text().format(**variables),
     }
+    if legacy:
+        configs['/etc/systemd/system/caravan-reverse-ssh.service'] = (
+            HERE / 'caravan-reverse-ssh.service.in').read_text().format(**variables)
+    return configs
 
 
 def render_fresh_endpoint(user, home, repo):
     """Prepare a new endpoint with no pre-authorized phone or legacy relay."""
-    configs = render(user, home, repo)
+    configs = render(user, home, repo, legacy=False)
     sshd_path = '/etc/ssh/sshd_config_slon'
     firewall_path = '/etc/ssh/slon-lan.nft'
     configs[sshd_path], count = re.subn(
@@ -91,7 +93,6 @@ def render_fresh_endpoint(user, home, repo):
         r'\g<1> 127.0.0.1 }', configs[firewall_path], count=1)
     if count != 1:
         raise ValueError('Unexpected SLON firewall template')
-    configs.pop('/etc/systemd/system/caravan-reverse-ssh.service')
     return configs
 
 
@@ -155,6 +156,9 @@ def bootstrap_fresh_endpoint(user, home, repo, *, system_root=Path('/'),
            item.get('table', {}).get('name') == 'slon_lan'
            for item in table_data['nftables'] if isinstance(item, dict)):
         raise ValueError('A SLON firewall table already exists')
+    # Ubuntu socket activation may not have started ssh.service yet.
+    if root == Path("/") and Path("/usr/sbin/sshd").exists():
+        Path("/run/sshd").mkdir(mode=0o755, exist_ok=True)
     private = key_loader(user, home)
     if not isinstance(private, bytes) or not private.startswith(b'-----BEGIN OPENSSH PRIVATE KEY-----\n'):
         raise ValueError('Invalid SLON host key')

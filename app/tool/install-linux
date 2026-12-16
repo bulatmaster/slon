@@ -3,25 +3,36 @@ set -euo pipefail
 app_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$app_dir"
 plugin="$HOME/.local/share/agent-terminal/tabby"
-if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" || ! -f "$plugin/tabby.tmux" ]]; then
-  if [[ ! -d "$plugin/.git" ]]; then
-    if [[ -e "$plugin" ]]; then
-      printf 'Incomplete Tabby installation at %s; preserve it and repair it first.\n' "$plugin" >&2
-      exit 1
+if [[ -d "$app_dir/prebuilt" ]]; then
+  if [[ -e "$plugin" && ! -f "$plugin/.slon-package" ]]; then
+    echo "Existing unmanaged Tabby at $plugin. Back it up before installing." >&2
+    exit 1
+  fi
+  mkdir -p "$plugin"
+  cp -a --remove-destination "$app_dir/prebuilt/tabby/." "$plugin/"
+  bundle="$app_dir/prebuilt/bundle"
+else
+  if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" || ! -f "$plugin/tabby.tmux" ]]; then
+    if [[ ! -d "$plugin/.git" ]]; then
+      if [[ -e "$plugin" ]]; then
+        printf 'Incomplete Tabby installation at %s; preserve it and repair it first.\n' "$plugin" >&2
+        exit 1
+      fi
+      mkdir -p "$(dirname "$plugin")"
+      git clone https://github.com/brendandebeasi/tabby.git "$plugin"
+      git -C "$plugin" checkout f529ef79f2883ccae25e99a073aacbdc3d5e174e
     fi
-    mkdir -p "$(dirname "$plugin")"
-    git clone https://github.com/brendandebeasi/tabby.git "$plugin"
-    git -C "$plugin" checkout f529ef79f2883ccae25e99a073aacbdc3d5e174e
+    if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" ]]; then
+      TABBY_RELEASE_BASE_URL=https://github.com/brendandebeasi/tabby/releases/download/v0.2.10 "$plugin/scripts/install.sh"
+    fi
+    "$app_dir/../desktop/build-tabby.sh"
   fi
-  if [[ ! -x "$plugin/bin/tabby" || ! -x "$plugin/bin/render-status" ]]; then
-    TABBY_RELEASE_BASE_URL=https://github.com/brendandebeasi/tabby/releases/download/v0.2.10 "$plugin/scripts/install.sh"
-  fi
-  "$app_dir/../desktop/build-tabby.sh"
+  "$app_dir/tool/flutter" build linux --release --no-pub
+  bundle="$app_dir/build/linux/x64/release/bundle"
 fi
-"$app_dir/tool/flutter" build linux --release --no-pub
 install_dir="$HOME/.local/opt/slon-flutter"
 mkdir -p "$install_dir" "$HOME/.local/share/applications"
-cp -a --remove-destination "$app_dir/build/linux/x64/release/bundle/." "$install_dir/"
+cp -a --remove-destination "$bundle/." "$install_dir/"
 install -m 644 "$app_dir/../assets/icon.png" "$install_dir/icon.png"
 runtime="$install_dir/runtime"
 mkdir -p "$runtime/server" "$runtime/desktop" "$runtime/network" "$runtime/bin" "$HOME/.local/bin"
@@ -32,7 +43,10 @@ if ! command -v open >/dev/null 2>&1 && [[ ! -e "$HOME/.local/bin/open" && ! -L 
 fi
 install -m 755 "$app_dir/../network/install.py" "$app_dir/../network/tunnel.py" "$runtime/network/"
 install -m 644 "$app_dir"/../network/{device_admin.py,device_authorizations.py,ssh_policy.py,address_challenge.py,address_policy.py,address_listener.py,address_service.py,address_setup.py,relay_service_admin.py} "$runtime/network/"
-install -m 644 "$app_dir"/../network/{sshd_config.in,slon-lan.nft,slon-lan-ssh.service,slon-address-recovery.service,caravan-reverse-ssh.service.in} "$runtime/network/"
+install -m 644 "$app_dir"/../network/{sshd_config.in,slon-lan.nft,slon-lan-ssh.service,slon-address-recovery.service} "$runtime/network/"
+if [[ -f "$app_dir/../network/caravan-reverse-ssh.service.in" ]]; then
+  install -m 644 "$app_dir/../network/caravan-reverse-ssh.service.in" "$runtime/network/"
+fi
 install -m 755 "$app_dir"/../server/*.py "$runtime/server/"
 install -m 644 "$app_dir/../desktop/tmux.conf" "$app_dir/../desktop/bashrc" "$runtime/desktop/"
 cp -a "$app_dir/../assets" "$runtime/"
@@ -52,12 +66,28 @@ for name in ('Alacritty.desktop', 'alacritty.toml', 'agent-terminal.desktop',
     (legacy / name).unlink(missing_ok=True)
 config = runtime / 'desktop/tmux.conf'
 text = config.read_text()
-text = text.replace('/home/bulat/Projects/_environment/slon/desktop', str(runtime / 'desktop'))
+text = text.replace('@SLON_DESKTOP@', str(runtime / 'desktop'))
 for name in ('ack-notification.py', 'navigation.py', 'notify.py'):
     text = text.replace(str(runtime / 'desktop' / name), str(runtime / 'server' / name))
-text = text.replace('/home/bulat/', str(Path.home()) + '/')
+text = text.replace('@SLON_HOME@/', str(Path.home()) + '/')
 config.write_text(text)
+# Arch uses /usr/bin for admin tools, Ubuntu splits them into /usr/sbin.
+for file in [*(runtime / 'network').glob('*.py'), runtime / 'network/slon-lan-ssh.service',
+             runtime / 'server/local_route.py']:
+    text = file.read_text()
+    for tool in ('nft', 'sshd', 'runuser', 'ip'):
+        if not Path('/usr/bin', tool).exists() and Path('/usr/sbin', tool).exists():
+            text = text.replace('/usr/bin/' + tool, '/usr/sbin/' + tool)
+    file.write_text(text)
 PY
+if [[ -d "$app_dir/prebuilt" ]]; then
+  engine=whisper-cli-avx2
+  for feature in avx2 fma f16c bmi2 sse4_2; do
+    grep -qw "$feature" /proc/cpuinfo || engine=whisper-cli
+  done
+  install -m755 "$app_dir/prebuilt/$engine" "$runtime/bin/whisper-cli"
+  cp -a "$app_dir/prebuilt/licenses" "$install_dir/"
+fi
 cat > "$install_dir/launch" <<LAUNCH
 #!/usr/bin/env bash
 export SLON_REPO="$runtime"
@@ -84,10 +114,12 @@ Terminal=false
 Categories=Development;TerminalEmulator;
 StartupWMClass=ru.bulat.slon.flutter
 DESKTOP
-python3 "$app_dir/tool/migrate-linux.py" "$runtime" "$app_dir/.."
-if ! "$app_dir/tool/install-gnome-window-state"; then
-  printf "GNOME window restoration extension could not be installed.\n" >&2
+if [[ ! -d "$app_dir/prebuilt" ]]; then
+  python3 "$app_dir/tool/migrate-linux.py" "$runtime" "$app_dir/.."
+  if ! "$app_dir/tool/install-gnome-window-state"; then
+    printf "GNOME window restoration extension could not be installed.\n" >&2
+  fi
+  env -u SSH_ORIGINAL_COMMAND python3 "$runtime/server/slon.py" cleanup-hooks
+  rm -f "$HOME/.local/share/applications/slon-flutter.desktop"
 fi
-env -u SSH_ORIGINAL_COMMAND python3 "$runtime/server/slon.py" cleanup-hooks
-rm -f "$HOME/.local/share/applications/slon-flutter.desktop"
 printf 'Installed: %s\n' "$install_dir"

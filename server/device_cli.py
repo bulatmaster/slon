@@ -26,7 +26,7 @@ def revoke_device(device_id, registry, pending):
         relay = device.get('relay')
         relays = []
         for item in [*(device.get('relay_history') or []), relay]:
-            if item not in relays:
+            if (item is not None or 'relay' not in device) and item not in relays:
                 relays.append(item)
         # Persist every route before the privileged local removal. A later
         # retry checks the authoritative key file before touching any relay.

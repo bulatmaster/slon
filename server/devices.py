@@ -110,7 +110,7 @@ class DeviceRegistry:
             from .relay_config import validate
         except ImportError:
             from relay_config import validate
-        relay = validate(relay)
+        relay = validate(relay) if relay is not None else None
         def apply(devices):
             item = next((item for item in devices if item['id'] == device_id), None)
             if item is None:

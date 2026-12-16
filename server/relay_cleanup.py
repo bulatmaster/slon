@@ -182,7 +182,7 @@ def recover_revocations(registry, pending, key_file):
             if pending.intent_path(device_id) != path or path.is_symlink():
                 continue
             data = json.loads(path.read_text())
-            if data['id'] != device_id or not isinstance(data['relays'], list) or not data['relays']:
+            if data['id'] != device_id or not isinstance(data['relays'], list):
                 continue
             public = parse_key(data['public_key'])[0]
             relays = [validate(relay) for relay in data['relays']]

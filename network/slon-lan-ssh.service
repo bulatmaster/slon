@@ -5,6 +5,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
+ExecStartPre=/usr/bin/mkdir -p -m 0755 /run/sshd
 ExecStartPre=-/usr/bin/nft delete table inet slon_lan
 ExecStartPre=/usr/bin/nft -f /etc/ssh/slon-lan.nft
 ExecStartPre=/usr/bin/python3 /usr/local/lib/slon/device_admin.py --recover-offline

@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Build on Ubuntu 24.04 amd64. Set SLON_LIBM to the target libm for cross-distro builds.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+dest=$(realpath -m "${1:?output directory}")
+mkdir -p "$dest"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+tabby="$work/.local/share/agent-terminal/tabby"
+git clone -q "${TABBY_SOURCE:-https://github.com/brendandebeasi/tabby.git}" "$tabby"
+git -C "$tabby" checkout -q f529ef79f2883ccae25e99a073aacbdc3d5e174e
+HOME="$work" CGO_ENABLED=0 GOFLAGS="-mod=vendor -trimpath" desktop/build-tabby.sh
+mkdir -p "$dest/tabby/bin" "$dest/tabby/scripts"
+cp "$tabby"/{tabby.tmux,LICENSE,config.yaml} "$dest/tabby/"
+cp "$tabby"/scripts/{*.sh,osc52-copy} "$dest/tabby/scripts/"
+cp "$tabby/bin/tabby" "$dest/tabby/bin/"
+touch "$dest/tabby/.slon-package"
+for cmd in render-tab render-status; do
+  (cd "$tabby" && CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w" -o "$dest/tabby/bin/$cmd" "./cmd/$cmd")
+done
+gcc -O2 -Wall -Wextra -Werror desktop/pageout.c -o "$dest/pageout"
+cd "$work"
+curl -fsSL https://codeload.github.com/ggml-org/whisper.cpp/tar.gz/refs/tags/v1.7.6 -o whisper.tgz
+echo '166140e9a6d8a36f787a2bd77f8f44dd64874f12dd8359ff7c1f4f9acb86202e  whisper.tgz' | sha256sum -c -
+tar xf whisper.tgz
+cd whisper.cpp-1.7.6
+cmake -B build -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_SSE42=OFF -DGGML_BMI2=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF -DGGML_AVX=OFF -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="${SLON_LIBM:-}"
+cmake --build build --target whisper-cli -j3
+cp build/bin/whisper-cli "$dest/"
+mkdir -p "$dest/licenses"
+cp LICENSE "$dest/licenses/whisper.cpp"
+cmake -B fast -DGGML_NATIVE=OFF -DGGML_OPENMP=OFF -DGGML_AVX2=ON -DGGML_FMA=ON -DGGML_F16C=ON -DGGML_AVX=ON -DBUILD_SHARED_LIBS=OFF -DCMAKE_EXE_LINKER_FLAGS="${SLON_LIBM:-}"
+cmake --build fast --target whisper-cli -j3
+cp fast/bin/whisper-cli "$dest/whisper-cli-avx2"

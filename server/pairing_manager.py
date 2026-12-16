@@ -89,17 +89,18 @@ class ManagedPairing:
             with self.lock:
                 if self.cancelled:
                     return
-                try:
-                    # Record the planned cleanup before contacting the remote host.
-                    self.pending.add(self.record['id'], self.relay_snapshot, purpose='registration')
-                    self.relay.change_key('add', self.record['id'], device['public_key'], relay=self.relay_snapshot)
-                    self.relay_added = True
-                    route = self.relay.route(relay=self.relay_snapshot)
-                    self.record = self.registry.set_route(self.record['id'], self.relay_snapshot, route)
-                    profile.update(route)
-                except Exception:
-                    self._remove_relay()
-                    self.emit({'event': 'local_only'})
+                if self.relay_snapshot:
+                    try:
+                        # Record the planned cleanup before contacting the remote host.
+                        self.pending.add(self.record['id'], self.relay_snapshot, purpose='registration')
+                        self.relay.change_key('add', self.record['id'], device['public_key'], relay=self.relay_snapshot)
+                        self.relay_added = True
+                        route = self.relay.route(relay=self.relay_snapshot)
+                        self.record = self.registry.set_route(self.record['id'], self.relay_snapshot, route)
+                        profile.update(route)
+                    except Exception:
+                        self._remove_relay()
+                        self.emit({'event': 'local_only'})
                 self.endpoint.finish(profile)
             self.emit({'event': 'ready_for_device'})
         except Exception as error:
@@ -165,7 +166,8 @@ class ManagedPairing:
             if self.record:
                 # Remote cleanup is durable and retried in the background; a
                 # temporarily unreachable relay must not delay the phone's ack.
-                self.pending.add(self.record['id'], self.relay_snapshot, purpose='remove')
+                if self.relay_snapshot:
+                    self.pending.add(self.record['id'], self.relay_snapshot, purpose='remove')
                 try:
                     self.registry.remove(self.record['id'])
                 except KeyError:

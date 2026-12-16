@@ -534,15 +534,17 @@ def image_upload(request, stream):
                                  capture_output=True, text=True, timeout=5)
     for line in session_env.stdout.splitlines():
         key, _, value = line.partition('=')
-        if key in ('WAYLAND_DISPLAY', 'DISPLAY'):
+        if key in ('WAYLAND_DISPLAY', 'DISPLAY', 'XAUTHORITY', 'XDG_SESSION_TYPE'):
             env[key] = value
-    result = subprocess.run(['wl-copy', '--type', 'image/png'], input=data,
-                            # wl-copy forks a long-lived clipboard owner. A PIPE inherited by
-                            # that child makes communicate() wait until the clipboard changes.
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                            env=env, timeout=10)
+    if env.get('DISPLAY') and (not env.get('WAYLAND_DISPLAY') or env.get('XDG_SESSION_TYPE') == 'x11'):
+        command = ['xclip', '-selection', 'clipboard', '-t', 'image/png', '-i']
+    else:
+        command = ['wl-copy', '--type', 'image/png']
+    # Clipboard owners fork and must not inherit SSH output descriptors.
+    result = subprocess.run(command, input=data, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env=env, timeout=10)
     if result.returncode:
-        raise ValueError('Не удалось поместить изображение в буфер ноутбука')
+        raise ValueError('Не удалось поместить изображение в буфер компьютера')
     with control_lock():
         require_owner(request.get('token'))
         tmux('send-keys', '-t', row['pane'], 'C-v')
@@ -581,9 +583,9 @@ def paste_upload(request, stream):
 
 def _recognize_dictate(audio):
     """Use exactly the desktop recognizer, without hotkeys or clipboard effects."""
-    executable = Path.home() / '.local/bin/dictate'
+    executable = Path(__file__).resolve().with_name('speech.py')
     if not executable.is_file():
-        raise RuntimeError('На ноутбуке не установлена диктовалка dictate')
+        raise RuntimeError('Не найден модуль диктовки SLON')
     with tempfile.TemporaryDirectory(prefix='slon-speech-') as directory:
         recording = Path(directory) / 'recording.m4a'
         recording.write_bytes(audio)

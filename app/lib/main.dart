@@ -23,6 +23,7 @@ import 'session_picker.dart';
 import 'pairing_screen.dart';
 import 'desktop_pairing.dart';
 import 'desktop_relay.dart';
+import 'desktop_speech.dart';
 
 const green = Color(0xff8fbd89);
 const background = Color(0xff191b1a);
@@ -226,8 +227,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             onMessage: showVoiceMessage,
           );
     voice.addListener(voiceChanged);
-    composer.addListener(saveDraft);
-    draftRestored = restoreDraft();
+    if (connection is! LocalConnection) composer.addListener(saveDraft);
+    draftRestored = connection is LocalConnection ? Future.value() : restoreDraft();
     connection.addListener(changed);
     lastSidebarActiveId = connection.current?['id'] as String?;
     revealActiveInSidebar();
@@ -1276,6 +1277,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             const SizedBox(height: 16),
             DesktopDeviceList(key: ValueKey(devicesRevision), root: (connection as LocalConnection).root),
             const SizedBox(height: 24),
+            SpeechSettings((connection as LocalConnection).root),
+            const Divider(),
             Text('Размер шрифта: ${fontSize.round()} (Ctrl+плюс / минус, Ctrl+0)'),
             Slider(value: fontSize.clamp(8, 28), min: 8, max: 28, divisions: 20,
               onChanged: (value) { setState(() => fontSize = value); update(() {}); }),
@@ -1936,6 +1939,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         ),
         actions: [
           if (connection.connected && connection.controlling) ...[
+            if (desktop && connection is LocalConnection) DesktopMic(connection as LocalConnection, notice),
             IconButton(
               tooltip: desktop ? 'Назад по сессиям (Alt+←)' : 'Назад по сессиям',
               onPressed: !historyNavigating && connection.canNavigateHistory(-1)
