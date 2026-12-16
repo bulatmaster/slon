@@ -492,6 +492,16 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(row['chatTag'], '')
         self.assertEqual(server.option('@slon_owner'), 'test-owner')
 
+    def test_monitor_leaves_single_and_already_zoomed_panes_alone(self):
+        for split in (False, True):
+            if split:
+                server.tmux('split-window', '-d', '-t', self.first['id'], 'sleep 120')
+                server.prepare_window(self.first)
+            with patch.object(server, 'tmux', wraps=server.tmux) as commands:
+                server.prepare_window(self.first)
+            for call in commands.call_args_list:
+                self.assertNotIn(call.args[0], ('select-pane', 'resize-pane'))
+
     def test_select_hides_sidebar_before_switch(self):
         server.tmux('split-window', '-d', '-t', self.first['id'], 'sleep 120')
         server.tmux('new-window', '-n', 'other', 'bash --noprofile --norc')

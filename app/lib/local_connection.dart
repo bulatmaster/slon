@@ -3,10 +3,25 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 import 'connection.dart';
+import 'package:flutter/services.dart';
+import 'vte_surface.dart';
 
 /// Desktop talks to local processes. tmux keeps jobs alive when the UI closes.
 class LocalConnection extends SlonConnection {
   Process? _pty;
+  int _cols = 80, _rows = 24;
+  final _clipboard = ClipboardWrites((text) => Clipboard.setData(ClipboardData(text: text)));
+
+  void resizeVte(int cols, int rows) {
+    if (cols < 1 || rows < 1 || (_cols == cols && _rows == rows)) return;
+    _cols = cols;
+    _rows = rows;
+    _write({'resize': [cols, rows]});
+  }
+
+  void vteInput(Uint8List bytes) {
+    if (controlling) _write({'input': base64Encode(bytes)});
+  }
   Timer? _timer;
   ServerSocket? _eventServer;
   String? _eventPath;
@@ -16,9 +31,7 @@ class LocalConnection extends SlonConnection {
   bool _refreshing = false;
   bool _eventRefreshing = false, _eventPending = false;
   final String root;
-  LocalConnection({String? root}) : root = root ?? Platform.environment['SLON_REPO'] ?? Directory.current.parent.path {
-    terminal.onResize = (w, h, pw, ph) => _write({'resize': [w, h]});
-  }
+  LocalConnection({String? root}) : root = root ?? Platform.environment['SLON_REPO'] ?? Directory.current.parent.path;
   Future<String?> readLegacyGrouping() async {
     // Read a previous preference only while the existing keyring is unlocked;
     // a display setting must never cause a keyring creation or unlock prompt.
@@ -162,20 +175,19 @@ class LocalConnection extends SlonConnection {
     try {
       token = List.generate(32, (_) => Random.secure().nextInt(16).toRadixString(16)).join();
       final process = await Process.start('/usr/bin/python3', ['$root/server/local_pty.py', token,
-        '${max(20, terminal.viewWidth)}', '${max(6, terminal.viewHeight)}']);
+        '$_cols', '$_rows']);
       if (epoch != _epoch) { await process.stdin.close(); return; }
       _pty = process;
       process.stdin.done.catchError((Object _) {});
-      terminal.endHyperlink();
-      terminal.write('\x1b[2J\x1b[H');
-      final output = StreamController<List<int>>();
-      output.stream.transform(const Utf8Decoder(allowMalformed: true)).listen((text) {
-        if (_pty == process) terminal.write(text);
-      });
+      _clipboard.reset();
+      unawaited(vteChannel.invokeMethod<void>('vteReset'));
+      _write({'resize': [_cols, _rows]});
       process.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
-        final data = jsonDecode(line);
-        output.add(base64Decode(data['output']));
-      }, onDone: output.close, onError: output.addError);
+        if (_pty != process || !controlling) return;
+        final bytes = base64Decode(jsonDecode(line)['output']);
+        _clipboard.add(bytes);
+        unawaited(vteChannel.invokeMethod<void>('vteFeed', bytes));
+      });
       process.stderr.transform(utf8.decoder).listen((error) {
         if (_pty == process) { message = error; emit(); }
       });
@@ -190,7 +202,7 @@ class LocalConnection extends SlonConnection {
   }
   @override
   Future<void> pasteDictation(String text, String id) async {
-    if (controlling && current?['id'] == id) terminal.paste(text);
+    if (controlling && current?['id'] == id) await vteChannel.invokeMethod<void>('vtePaste', text);
   }
   @override
   void disconnect({bool notify = true}) {

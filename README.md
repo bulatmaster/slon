@@ -2,9 +2,11 @@
 
 SLON — Flutter-приложение для работы с терминальными сессиями на Linux, Android и iOS. На компьютере оно открывает локальный tmux; телефон подключается к тому же компьютеру по SSH. Сессии и процессы продолжают работать после закрытия окна.
 
+На Linux за отрисовку терминала и передачу событий мыши отвечает GTK 3 VTE. Вкладки, настройки и поиск остаются во Flutter. На Android и iOS используется xterm.dart с одним и тем же встроенным шрифтом DejaVu Sans Mono.
+
 ## Установка на Linux
 
-Нужны Flutter SDK с поддержкой Linux, Python 3, tmux и установленный Tabby с бинарными файлами в `~/.local/share/agent-terminal/tabby`. Сборка Tabby и его патчи находятся в `desktop/build-tabby.sh` и `desktop/*.patch`. Для локальной сборки Flutter см. [app/LINUX.md](app/LINUX.md).
+Нужны Flutter SDK с поддержкой Linux, VTE для GTK 3 (vte-2.91 версии 0.76 или новее), Python 3, tmux и установленный Tabby с бинарными файлами в `~/.local/share/agent-terminal/tabby`. Сборка Tabby и его патчи находятся в `desktop/build-tabby.sh` и `desktop/*.patch`. Для локальной сборки Flutter см. [app/LINUX.md](app/LINUX.md).
 
 Запустите `app/tool/install-linux` из репозитория. Приложение и локальный сервер будут установлены в `~/.local/opt/slon-flutter`, ярлык в меню приложений называется **SLON**. Установщик сохраняет конфигурацию Tabby и использует существующие данные в `~/.local/state/agent-terminal`. Открытая сессия tmux не пересоздаётся; при холодном запуске создаётся сессия `projects` на сокете `agent-terminal` с установленной конфигурацией.
 

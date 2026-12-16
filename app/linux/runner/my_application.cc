@@ -1,4 +1,5 @@
 #include "my_application.h"
+#include "terminal.h"
 
 #include <flutter_linux/flutter_linux.h>
 #include <cstring>
@@ -72,6 +73,10 @@ static void desktop_method(FlMethodChannel*, FlMethodCall* call, gpointer data) 
   GtkWindow* window = GTK_WINDOW(data);
   const gchar* method = fl_method_call_get_name(call);
   g_autoptr(FlValue) result = nullptr;
+  if (terminal_method(window, call, &result)) {
+    fl_method_call_respond_success(call, result, nullptr);
+    return;
+  }
   if (g_str_equal(method, "close")) {
     gtk_window_close(window);
   } else if (g_str_equal(method, "minimize")) {
@@ -160,7 +165,12 @@ static void my_application_activate(GApplication* application) {
   gdk_rgba_parse(&background_color, "#000000");
   fl_view_set_background_color(view, &background_color);
   gtk_widget_show(GTK_WIDGET(view));
-  gtk_container_add(GTK_CONTAINER(window), GTK_WIDGET(view));
+  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
+  g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
+      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
+      "slon/desktop", FL_METHOD_CODEC(codec));
+  fl_method_channel_set_method_call_handler(channel, desktop_method, window, nullptr);
+  GtkWidget* terminal = install_terminal(window, GTK_WIDGET(view), channel);
 
   // Show the window when Flutter renders.
   // Requires the view to be realized so we can start rendering.
@@ -169,15 +179,10 @@ static void my_application_activate(GApplication* application) {
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
-  g_autoptr(FlStandardMethodCodec) codec = fl_standard_method_codec_new();
-  g_autoptr(FlMethodChannel) channel = fl_method_channel_new(
-      fl_engine_get_binary_messenger(fl_view_get_engine(view)),
-      "slon/desktop", FL_METHOD_CODEC(codec));
-  fl_method_channel_set_method_call_handler(channel, desktop_method, window, nullptr);
   const GtkTargetEntry targets[] = {{const_cast<gchar*>("text/uri-list"), 0, 0}};
-  gtk_drag_dest_set(GTK_WIDGET(view), GTK_DEST_DEFAULT_ALL, targets, 1, GDK_ACTION_COPY);
-  g_object_set_data_full(G_OBJECT(view), "slon-desktop-channel", g_object_ref(channel), g_object_unref);
-  g_signal_connect(view, "drag-data-received", G_CALLBACK(files_dropped), nullptr);
+  gtk_drag_dest_set(terminal, GTK_DEST_DEFAULT_ALL, targets, 1, GDK_ACTION_COPY);
+  g_object_set_data_full(G_OBJECT(terminal), "slon-desktop-channel", g_object_ref(channel), g_object_unref);
+  g_signal_connect(terminal, "drag-data-received", G_CALLBACK(files_dropped), nullptr);
 
   gtk_widget_grab_focus(GTK_WIDGET(view));
 }

@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:xterm/xterm.dart';
 
 import 'connection.dart';
+import 'vte_surface.dart';
 import 'local_connection.dart';
 import 'dictation.dart';
 import 'interaction_styles.dart';
@@ -109,7 +110,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     _returningControl = true;
     try {
       await connection.takeControl();
-      if (mounted && connection.controlling) terminalFocus.requestFocus();
+      if (mounted && connection.controlling) focusTerminal();
     } catch (error) {
       if (mounted) notice('$error');
     } finally {
@@ -169,7 +170,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (defaultTargetPlatform == TargetPlatform.linux) {
+    if (!nativeTerminal && defaultTargetPlatform == TargetPlatform.linux) {
       connection.terminal.onPrivateOSC = (code, args) {
         if (code != '52' || args.length < 2 || args[1] == '?' || args[1].length > 1400000) return;
         try {
@@ -387,7 +388,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (ime == null) {
       terminalView.currentState?.requestKeyboard();
     } else {
-      terminalFocus.requestFocus();
+      focusTerminal();
       ime.show(preferEnglish: preferEnglish);
     }
   }
@@ -435,7 +436,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final url = terminalLinkAt(connection.terminal, cell,
         allowLocalFiles: defaultTargetPlatform == TargetPlatform.linux && connection is LocalConnection);
     if (url == null) {
-      if (defaultTargetPlatform == TargetPlatform.linux) { terminalFocus.requestFocus(); return; }
+      if (defaultTargetPlatform == TargetPlatform.linux) { focusTerminal(); return; }
       openTerminalKeyboard();
       return;
     }
@@ -493,9 +494,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     if (action == 'select' && id != null) connection.showActiveWindow(id);
     try {
       await connection.act(action, id: id, name: name);
-      if (action == 'new' && mounted && connection.connected && connection.controlling) {
+      if ((action == 'new' || (nativeTerminal && action == 'select')) && mounted && connection.connected && connection.controlling) {
         if (defaultTargetPlatform != TargetPlatform.linux) scaffold.currentState?.closeDrawer();
-        terminalFocus.requestFocus();
+        focusTerminal();
       }
     } catch (e) {
       if (action == 'select' && id != null && previous != null && connection.current?['id'] == id) {
@@ -587,10 +588,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         PhysicalKeyboardKey.digit9, PhysicalKeyboardKey.digit0];
       final index = digits.indexOf(physical);
       if (index >= 0) {
-        const suffixes = ['P', 'Q', 'R', 'S', '15~', '17~', '18~', '19~', '20~', '21~'];
-        final suffix = suffixes[index], modifier = ctrl ? 7 : 4;
-        sequence = suffix.length == 1 ? '\x1b[1;$modifier$suffix'
-            : '\x1b[${suffix.substring(0, suffix.length - 1)};$modifier~';
+        sendNumberShortcut(index, ctrl);
+        return true;
       }
     }
     if (sequence == null) return false;
@@ -683,7 +682,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       }
       connection.previewTarget = null;
       pickerOpen = false;
-      if (mounted && connection.controlling) terminalFocus.requestFocus();
+      if (mounted && connection.controlling) focusTerminal();
     }
   }
 
@@ -1487,11 +1486,80 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       ]);
     if (action == 'copy') await copyDesktop();
     if (action == 'paste') await pasteDesktop();
-    terminalFocus.requestFocus();
+    focusTerminal();
+  }
+
+  bool get nativeTerminal => widget.connection == null && Platform.isLinux;
+
+  void focusTerminal() {
+    if (nativeTerminal) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      unawaited(desktopChannel.invokeMethod<void>('vteFocus'));
+    } else {
+      terminalFocus.requestFocus();
+    }
+  }
+
+  Future<void> handleVte(MethodCall call) async {
+    final local = connection as LocalConnection;
+    final value = call.arguments;
+    if (call.method == 'vteSize') {
+      local.resizeVte(value[0], value[1]);
+      return;
+    }
+    if (!local.controlling || !local.connected) return;
+    if (call.method == 'vteInput') {
+      local.vteInput(value as Uint8List);
+      return;
+    }
+    if (ModalRoute.of(context)?.isCurrent != true) return;
+    switch (call.method) {
+      case 'vteActivity':
+        local.recordTerminalInput('key');
+      case 'vteLink':
+        final link = value as String;
+        final url = link.startsWith('/') ? Uri.file(link) : Uri.tryParse(link);
+        if (url == null || !{'https', 'http', 'file'}.contains(url.scheme)) return;
+        try {
+          await desktopChannel.invokeMethod<void>('openUrl', url.toString());
+        } catch (_) {
+          if (mounted) notice('Не удалось открыть ссылку');
+        }
+      case 'vteDigit':
+        sendNumberShortcut(((value as int) + 9) % 10, value >= 10);
+      case 'vteAction':
+        if (pickerOpen) return;
+        final row = local.current;
+        switch (value) {
+          case 'picker': await openSessionPicker();
+          case 'paste': await pasteDesktop();
+          case 'new': await act('new');
+          case 'close': if (row != null) await edit(row, 'close', focusConfirm: true);
+          case 'rename': if (row != null) await edit(row, 'rename');
+          case 'sidebar': toggleDesktopSidebar();
+          case 'larger' || 'smaller' || 'reset':
+            setState(() => fontSize = value == 'reset' ? 15 :
+                (fontSize + (value == 'larger' ? 1 : -1)).clamp(8, 28));
+          case 'prev' || 'next': switchTabInSidebarOrder(value == 'prev' ? -1 : 1);
+          case 'back' || 'forward': await navigateHistory(value == 'back' ? -1 : 1);
+          case 'prevGroup' || 'nextGroup':
+            local.key(value == 'prevGroup' ? '\x1b[18;5~' : '\x1b[19;5~');
+        }
+    }
+  }
+
+  void sendNumberShortcut(int index, bool ctrl) {
+    const suffixes = ['P', 'Q', 'R', 'S', '15~', '17~', '18~', '19~', '20~', '21~'];
+    final suffix = suffixes[index], modifier = ctrl ? 7 : 4;
+    connection.key(suffix.length == 1 ? '\x1b[1;$modifier$suffix'
+        : '\x1b[${suffix.substring(0, suffix.length - 1)};$modifier~');
   }
 
   static const desktopChannel = MethodChannel('slon/desktop');
   Future<void> handleDesktopMethod(MethodCall call) async {
+    if (nativeTerminal && mounted && call.method.startsWith('vte')) {
+      return handleVte(call);
+    }
     if (call.method != 'dropFiles' || !mounted || !connection.connected ||
         !connection.controlling || ModalRoute.of(context)?.isCurrent != true) {
       return;
@@ -1503,18 +1571,22 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final x = (args['x'] as num).toDouble(), y = (args['y'] as num).toDouble();
     if (!x.isFinite || !y.isFinite) return;
     final render = terminalView.currentState?.renderTerminal;
-    if (render == null || !render.attached || !render.hasSize ||
-        !render.size.contains(render.globalToLocal(Offset(x, y)))) {
+    if (!nativeTerminal && (render == null || !render.attached || !render.hasSize ||
+        !render.size.contains(render.globalToLocal(Offset(x, y))))) {
       return;
     }
     final paths = (args['paths'] as List).whereType<String>()
         .where((path) => path.startsWith('/') && !path.contains('\u0000')).take(100).toList();
     if (paths.isEmpty) return;
     // POSIX shell quoting preserves spaces, quotes and metacharacters. Paste
-    // through xterm so bracketed-paste applications receive their usual input.
+    // through the terminal engine without submitting the command.
     final text = paths.map((path) => "'${path.replaceAll("'", "'\\''")}'").join(' ');
-    terminalFocus.requestFocus();
-    connection.send(text);
+    focusTerminal();
+    if (nativeTerminal) {
+      await desktopChannel.invokeMethod<void>('vtePaste', text);
+    } else {
+      connection.send(text);
+    }
   }
   bool pastingDesktop = false;
   Future<void> pasteDesktop() async {
@@ -1530,7 +1602,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       } else {
         final text = await Clipboard.getData(Clipboard.kTextPlain);
         if (connection.controlling && connection.current?['id'] == target && text?.text != null) {
-          connection.terminal.paste(text!.text!);
+          if (nativeTerminal) {
+            await desktopChannel.invokeMethod<void>('vtePaste', text!.text!);
+          } else {
+            connection.terminal.paste(text!.text!);
+          }
         }
       }
     } catch (error) {
@@ -1824,6 +1900,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       });
     }
     final workspace = Scaffold(
+      backgroundColor: nativeTerminal && connection.controlling ? const Color(0x00000000) : background,
       key: scaffold,
       drawer: desktop || !connection.connected || !connection.controlling ? null : drawer(),
       onDrawerChanged: drawerChanged,
@@ -1914,7 +1991,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                             ? (active?['sleeping'] == true ? .4 : 1)
                             : .18,
                         // xterm 4.0.0 does not forward its public onTapUp.
-                        child: Listener(
+                        child: nativeTerminal
+                            ? VteSurface(active: connection.controlling, fontSize: fontSize)
+                            : Listener(
                           onPointerDown: terminalTapStart,
                           onPointerMove: terminalTapMove,
                           onPointerCancel: (_) => terminalTouch = null,
@@ -1934,9 +2013,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                               fontSize: fontSize,
                               fontFamily: desktop
                                   ? 'Adwaita Mono'
-                                  : Platform.isIOS
-                                      ? 'DejaVu Sans Mono'
-                                      : 'monospace',
+                                  : 'DejaVu Sans Mono',
                               fontFamilyFallback: const ['Liberation Mono', 'monospace'],
                             ),
                             padding: const EdgeInsets.symmetric(
@@ -2001,6 +2078,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       child: desktop
           ? Listener(
               onPointerDown: (event) {
+                if (nativeTerminal) unawaited(desktopChannel.invokeMethod<void>('flutterFocus'));
                 if (event.buttons != kPrimaryButton || !connection.connected || connection.controlling ||
                     ModalRoute.of(context)?.isCurrent != true) {
                   return;

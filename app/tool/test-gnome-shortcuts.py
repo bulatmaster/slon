@@ -3,7 +3,7 @@
 import argparse,json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
+parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
 mode=parser.parse_args().mode
 repo=Path(__file__).resolve().parents[2]
 installed=Path.home()/'.local/opt/slon-flutter'
@@ -63,7 +63,7 @@ export default class Test extends Extension {
   this.keyboard=seat.create_virtual_device(Clutter.InputDeviceType.KEYBOARD_DEVICE);
   const move=(x,y)=>this.pointer.notify_absolute_motion(GLib.get_monotonic_time(),x,y);
   const click=(button=1)=>{this.pointer.notify_button(GLib.get_monotonic_time(),button,Clutter.ButtonState.PRESSED);this.pointer.notify_button(GLib.get_monotonic_time()+1000,button,Clutter.ButtonState.RELEASED);};
-  const focus=(x,y,done)=>{move(x,y);later(150,()=>{move(x,y);later(150,()=>{click();later(200,()=>{click();later(400,done);});});});};
+  const focus=(x,y,done)=>{move(x,y);later(150,()=>{move(x,y);later(150,()=>{click();later(400,done);});});};
   const send=(events,done,physical=false)=>{
    let i=0;
    GLib.timeout_add(GLib.PRIORITY_DEFAULT,80,()=>{
@@ -80,7 +80,7 @@ export default class Test extends Extension {
   const ready=()=>{
    mark('clicked');
    wait('shot-before',()=>screenshot('before',()=>mark('shot-before-done')));
-   const first=mode==='picker-ru'?[[29,down],[42,down],[18,down],[18,up],[42,up],[29,up]]:(mode==='terminal-controls'||mode==='interrupt')?combo(Clutter.KEY_c):mode.startsWith('copy')?combo(Clutter.KEY_c,true):mode.startsWith('paste')?combo(Clutter.KEY_v):mode==='close'?combo(Clutter.KEY_w,true):mode.startsWith('order')?combo(Clutter.KEY_Tab,mode==='order-reverse'):combo(Clutter.KEY_e,true);
+   const first=mode.startsWith('picker-ru')?[[29,down],[42,down],[18,down],[18,up],[42,up],[29,up]]:(mode==='terminal-controls'||mode==='interrupt')?combo(Clutter.KEY_c):mode.startsWith('copy')?combo(Clutter.KEY_c,true):mode.startsWith('paste')?combo(Clutter.KEY_v):mode==='close'?combo(Clutter.KEY_w,true):mode.startsWith('order')?combo(Clutter.KEY_Tab,mode==='order-reverse'):combo(Clutter.KEY_e,true);
    const firstDone=()=>{
     mark('opened');wait('shot-opened',()=>screenshot('opened',()=>mark('shot-opened-done')));
     const second=mode==='terminal-controls'?combo(Clutter.KEY_d):mode==='close'?tap(Clutter.KEY_Return):mode.startsWith('order')?combo(Clutter.KEY_Tab,mode==='order-reverse'):mode==='preview'?tap(Clutter.KEY_Down):tap(Clutter.KEY_Escape);
@@ -91,7 +91,7 @@ export default class Test extends Extension {
    };
    wait('go1',()=>{
     if(mode.startsWith('context')) {move(110,mode==='context'?180:260);later(150,()=>{click(3);later(500,firstDone);});}
-    else send(first,firstDone,mode==='picker-ru');
+    else send(first,firstDone,mode.startsWith('picker-ru'));
    });
   };
   later(3500,()=>{
@@ -103,27 +103,34 @@ export default class Test extends Extension {
     });});});
    } else if(mode==='order-activity'&&!GLib.file_test(file('restore-check'),GLib.FileTest.EXISTS)) {
     move(254,53);later(150,()=>{click();later(400,()=>focus(120,110,ready));});
-   } else if(mode==='picker-ru') {
+   } else if(mode.startsWith('picker-ru')) {
     focus(600,200,()=>send([[18,down],[18,up]],()=>{
-     mark('ru-typed');wait('go-back',()=>send([[14,down],[14,up]],()=>focus(120,110,ready),true));
+     mark('ru-typed');wait('go-back',()=>send([[14,down],[14,up]],()=>focus(mode==='picker-ru'?120:600,mode==='picker-ru'?110:200,ready),true));
     },true));
    } else if(mode.startsWith('copy')) {
     mark('clicked');
     const begin=()=>focus(600,200,()=>{move(320,110);later(150,()=>{move(320,110);later(150,()=>{
      if(mode==='copy-shift') this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,down);
-     this.pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
+     later(120,()=>{this.pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.PRESSED);
      let step=0;GLib.timeout_add(GLib.PRIORITY_DEFAULT,80,()=>{
       step++;move(320+step*20,110+(mode==='copy-multiline'?step*3:0));if(step<6)return GLib.SOURCE_CONTINUE;
       this.pointer.notify_button(GLib.get_monotonic_time(),1,Clutter.ButtonState.RELEASED);
-      if(mode==='copy-shift') this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,up);
+      if(mode==='copy-shift') later(100,()=>this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Shift_L,up));
       mark('drag-done');
       later(400,ready);return GLib.SOURCE_REMOVE;
-     });
+     });});
     });});});
     wait('go-drag',begin);
+  } else if(mode.startsWith('open-link') || mode.startsWith('open-file-')) {
+     // Match GNOME Terminal. A plain click belongs to the terminal program.
+     focus(600,200,()=>{move(350,mode==='open-link-long'&&!GLib.getenv('SLON_TEST_FIRST_LINE')?128:110);
+     later(300,()=>{
+       this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Control_L,down);
+       later(120,()=>{click();later(100,()=>this.keyboard.notify_keyval(GLib.get_monotonic_time(),Clutter.KEY_Control_L,up));later(400,ready);});
+     });});
   } else if(mode.startsWith('open-codex-')) {
    move(350,91);later(150,()=>{click();later(400,ready);});
-  } else focus(mode.startsWith('open-link')||mode.startsWith('open-file-')?350:(mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?600:120,mode==='open-link-long'&&!GLib.getenv('SLON_TEST_FIRST_LINE')?128:(mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?200:110,ready);
+  } else focus((mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?600:120,(mode==='picker-terminal'||mode==='terminal-controls'||mode==='interrupt'||mode.startsWith('paste'))?200:110,ready);
    });
   });
  }
@@ -159,15 +166,19 @@ def tmux(*args): return subprocess.check_output(['tmux','-L',env['SLON_SOCKET'],
 def active(): return tmux('display-message','-p','-t','projects','#{window_name}')
 def shot(name):
  (root/('shot-'+name)).touch();waitfile(root/('shot-'+name+'-done'))
-def pixel(name,x,y):
+import functools
+@functools.lru_cache(maxsize=3)
+def pixels(name):
  pix=GdkPixbuf.Pixbuf.new_from_file(str(root/('screenshot-'+name+'.png')))
- raw=pix.get_pixels(); offset=y*pix.get_rowstride()+x*pix.get_n_channels()
+ return pix,pix.get_pixels()
+def pixel(name,x,y):
+ pix,raw=pixels(name);offset=y*pix.get_rowstride()+x*pix.get_n_channels()
  return tuple(raw[offset:offset+3])
 def distance(a,b): return sum(abs(x-y) for x,y in zip(a,b))
 subprocess.run(['gsettings','set','org.gnome.shell','enabled-extensions',"['window-state@slon.local', 'slon-test@local']"],check=True)
 subprocess.run(['gsettings','set','org.gnome.shell','welcome-dialog-last-shown-version',os.environ['SLON_SHELL_VERSION']],check=True)
 subprocess.run(['gsettings','set','org.gnome.desktop.interface','enable-hot-corners','false'],check=True)
-if mode=='picker-ru':
+if mode.startswith('picker-ru'):
  subprocess.run(['gsettings','set','org.gnome.desktop.input-sources','sources',"[('xkb', 'ru')]"],check=True)
 shell=subprocess.Popen(['gnome-shell','--wayland','--headless','--virtual-monitor','1280x720','--no-x11','--wayland-display','slon-test'],stdout=subprocess.DEVNULL,stderr=open(root/'shell.log','w'))
 window=None; clipboard=None
@@ -285,7 +296,7 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
                   '/usr/bin/python3 '+shlex.quote(str(script)),'Enter'],check=True)
   waitfile(root/'program-ready')
  window=subprocess.Popen([os.environ['SLON_TEST_BINARY']],env=env,stdout=subprocess.DEVNULL,stderr=open(root/'flutter.log','w'))
- if mode=='picker-ru':
+ if mode.startswith('picker-ru'):
   waitfile(root/'ru-typed')
   typed=tmux('capture-pane','-p','-t','projects:0')
   if 'у' not in typed: raise RuntimeError('Russian keyboard input was not observed in the test terminal')
@@ -379,6 +390,10 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
  if os.environ.get('SLON_TEST_CAPTURE')=='1':
   import shutil;shutil.copyfile(root/'screenshot-before.png','/tmp/slon-copy-debug.png')
  (root/'go1').touch(); waitfile(root/'opened'); shot('opened')
+ if mode in ('picker-terminal','picker-ru-terminal'):
+  # Keyboard tests alone cannot detect an opaque Flutter surface above VTE.
+  bg=pixel('before',600,200)
+  assert any(distance(pixel('before',x,y),bg)>50 for x in range(312,550) for y in range(78,105)), 'Terminal text is invisible'
  if mode=='close' and os.environ.get('SLON_TEST_DIALOG_CAPTURE'):
   import shutil;shutil.copyfile(root/'screenshot-opened.png',os.environ['SLON_TEST_DIALOG_CAPTURE'])
  if mode=='interrupt':

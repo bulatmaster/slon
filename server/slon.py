@@ -285,13 +285,19 @@ def prepare_window(row):
     """Hide terminal chrome before the mobile client can see this window."""
     wid = row['id']
     saved = json.loads(option('@slon_zoom') or '{}')
-    zoom = tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}')
+    zoom, count, active = tmux('display-message', '-p', '-t', row['pane'],
+                               '#{window_zoomed_flag} #{window_panes} #{pane_active}').split()
+    # Polling used to force a full redraw every 400 ms even in a single pane.
+    # This can cancel a selection in the outer terminal.
+    if count == '1' or (active == '1' and zoom == '1'):
+        return
     if wid not in saved:
         saved[wid] = zoom
         option('@slon_zoom', json.dumps(saved))
     # select-pane without -Z would reveal all panes again, even when already zoomed.
-    tmux('select-pane', '-Z', '-t', row['pane'])
-    if tmux('display-message', '-p', '-t', wid, '#{window_zoomed_flag}') != '1':
+    if active != '1':
+        tmux('select-pane', '-Z', '-t', row['pane'])
+    if zoom != '1':
         tmux('resize-pane', '-Z', '-t', row['pane'])
 
 
