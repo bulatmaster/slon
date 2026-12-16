@@ -107,6 +107,21 @@ class TerminalActivityTest(unittest.TestCase):
             current[:] = ['header', 'two', 'one', 'footer']
             self.assertEqual(check(101), {})
 
+    def test_resize_redraw_does_not_move_inactive_tab_above_new_tab(self):
+        older = dict(id='@1', pane='%1', size='80x24')
+        new = dict(id='@2', pane='%2', size='80x24')
+        output = {'%1': 'existing conversation', '%2': 'new shell'}
+        with tempfile.TemporaryDirectory() as root:
+            def check(rows, now):
+                return terminal_activity(rows, lambda *args: output[args[-1]],
+                                         's', 's', root, now)
+            self.assertEqual(check([older], 100), {})
+            older['size'] = '40x24'
+            output['%1'] = 'existing\nconversation\na refreshed status bar'
+            self.assertEqual(check([older, new], 101), {})
+            output['%1'] += '\nactual output'
+            self.assertEqual(check([older, new], 102), {'@1': 102})
+
     def test_status_replacement_with_new_line_counts_as_activity(self):
         rows = [dict(id='@1', pane='%1')]
         current = ['earlier output', 'working 10%']

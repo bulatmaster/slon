@@ -35,7 +35,8 @@ TAG_IDS = {'red', 'orange', 'yellow', 'green', 'blue', 'purple', 'gray'}
 FIELDS = ['window_id', 'window_name', 'window_active', '@tabby_group',
           '@tabby_appearance_key', '@agent_attention', '@agent_sleeping',
           '@tabby_name_locked', '@slon_chat_tag', 'pane_id', 'pane_title', 'pane_current_command',
-          'pane_current_path', 'pane_start_command', 'pane_active', '@slon_input_activity']
+          'pane_current_path', 'pane_start_command', 'pane_active', '@slon_input_activity',
+          'pane_width', 'pane_height']
 
 
 def tmux(*args):
@@ -182,6 +183,7 @@ def windows(include_activity=True, include_panes=False):
     fmt = '\x1f'.join('#{' + f + '}' for f in FIELDS)
     rows = {}
     activity_panes = {}
+    pane_sizes = {}
     for line in tmux('list-panes', '-s', '-t', '=' + SESSION, '-F', fmt).splitlines():
         parts = line.split('\x1f')
         if len(parts) != len(FIELDS):
@@ -193,6 +195,7 @@ def windows(include_activity=True, include_panes=False):
         if p['window_name'].startswith('_tabby_'):
             continue
         activity_panes.setdefault(wid, []).append(p['pane_id'])
+        pane_sizes[p['pane_id']] = p['pane_width'] + 'x' + p['pane_height']
         if wid in rows and p['pane_active'] != '1':
             continue
         title = p['window_name']
@@ -215,7 +218,8 @@ def windows(include_activity=True, include_panes=False):
             pass
         try:
             output_activity = terminal_activity(
-                [dict(id=row['id'], pane=pane) for row in result for pane in activity_panes[row['id']]],
+                [dict(id=row['id'], pane=pane, size=pane_sizes[pane])
+                 for row in result for pane in activity_panes[row['id']]],
                 tmux, SOCKET, SESSION, instance=activity_instance())
         except Exception:
             pass
@@ -234,6 +238,7 @@ def windows(include_activity=True, include_panes=False):
                                   input_time)
         if include_panes:
             row['activityPanes'] = activity_panes[row['id']]
+            row['activityPaneSizes'] = {pane: pane_sizes[pane] for pane in row['activityPanes']}
         del row['command'], row['paneTitle'], row['inputActivity']
     return result
 
@@ -484,13 +489,13 @@ def _api(request):
         if not Path(cwd).is_dir():
             cwd = str(Path.home())
         wid = tmux('new-window', '-d', '-P', '-F', '#{window_id}', '-t', SESSION + ':', '-c', cwd)
-        tmux('set-option', '-w', '-t', wid, '@slon_input_activity', str(time.time()))
         if row:
             tmux('set-option', '-w', '-t', wid, '@tabby_group', row['group'])
             tmux('set-option', '-w', '-t', wid, '@tabby_appearance_key', row['path'])
         created = next(r for r in windows(False) if r['id'] == wid)
         prepare_window(created)
         tmux('select-window', '-t', wid)
+        tmux('set-option', '-w', '-t', wid, '@slon_input_activity', str(time.time()))
         return dict(id=wid)
     else:
         raise ValueError('Неизвестное действие')

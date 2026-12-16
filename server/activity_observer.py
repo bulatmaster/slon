@@ -58,8 +58,14 @@ def main():
             cleanup.tick(time.monotonic())
             try:
                 rows = slon.windows(include_activity=False, include_panes=True)
-                panes = [dict(id=row['id'], pane=pane) for row in rows
-                         for pane in row.get('activityPanes', [row['pane']])]
+                panes = []
+                for row in rows:
+                    sizes = row.get('activityPaneSizes', {})
+                    for pane in row.get('activityPanes', [row['pane']]):
+                        entry = dict(id=row['id'], pane=pane)
+                        if pane in sizes:
+                            entry['size'] = sizes[pane]
+                        panes.append(entry)
                 slon.terminal_activity(panes, slon.tmux, slon.SOCKET, slon.SESSION,
                                        instance=slon.activity_instance())
             except OSError:

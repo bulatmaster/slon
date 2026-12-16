@@ -31,7 +31,10 @@ def terminal_activity(rows, tmux, socket, session, state_dir=None, now=None, ins
             times = state.get('times', {})
             if not isinstance(previous, dict) or not isinstance(times, dict):
                 previous, times = {}, {}
-            snapshots = {}
+            old_sizes = state.get('sizes', {})
+            if not isinstance(old_sizes, dict):
+                old_sizes = {}
+            snapshots, sizes = {}, {}
             for row in rows:
                 pane, window = row['pane'], row['id']
                 try:
@@ -41,12 +44,16 @@ def terminal_activity(rows, tmux, socket, session, state_dir=None, now=None, ins
                     # during a temporary capture failure is seen on retry.
                     if isinstance(previous.get(pane), list):
                         snapshots[pane] = previous[pane]
+                        sizes[pane] = old_sizes.get(pane)
                     continue
                 lines = [hashlib.blake2s(line.rstrip().encode(), digest_size=12).hexdigest()
                          for line in output.splitlines() if line.strip()]
                 snapshots[pane] = lines
+                size = sizes[pane] = row.get('size')
                 old = previous.get(pane)
-                if isinstance(old, list) and old != lines:
+                # Width and height changes can reflow history and add rows to
+                # full-screen apps even though nobody used the terminal.
+                if old_sizes.get(pane) == size and isinstance(old, list) and old != lines:
                     changes = SequenceMatcher(a=old, b=lines, autojunk=False).get_opcodes()
                     # A redraw can reorder existing rows; that produces an
                     # insertion and a deletion in the diff without new text.
@@ -61,7 +68,7 @@ def terminal_activity(rows, tmux, socket, session, state_dir=None, now=None, ins
                         times[window] = current_time
             valid = {row['id'] for row in rows}
             times = {key: value for key, value in times.items() if key in valid and isinstance(value, int)}
-            data = json.dumps({'checked': current_time, 'panes': snapshots, 'times': times, 'instance': instance})
+            data = json.dumps({'checked': current_time, 'panes': snapshots, 'times': times, 'sizes': sizes, 'instance': instance})
             temp = path.with_suffix('.tmp')
             temp.write_text(data)
             temp.chmod(0o600)
