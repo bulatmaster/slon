@@ -3,7 +3,7 @@
 import argparse,json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
+parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','context-click','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
 mode=parser.parse_args().mode
 repo=Path(__file__).resolve().parents[2]
 installed=Path.home()/'.local/opt/slon-flutter'
@@ -84,13 +84,19 @@ export default class Test extends Extension {
    const firstDone=()=>{
     mark('opened');wait('shot-opened',()=>screenshot('opened',()=>mark('shot-opened-done')));
     const second=mode==='terminal-controls'?combo(Clutter.KEY_d):mode==='close'?tap(Clutter.KEY_Return):mode.startsWith('order')?combo(Clutter.KEY_Tab,mode==='order-reverse'):mode==='preview'?tap(Clutter.KEY_Down):tap(Clutter.KEY_Escape);
+    if(mode==='context-click'){
+     wait('go2',()=>focus(370,436,()=>{
+      mark('second');wait('shot-second',()=>screenshot('second',()=>mark('shot-second-done')));
+     }));
+     return;
+    }
     wait('go2',()=>send(second,()=>{
      mark('second');wait('shot-second',()=>screenshot('second',()=>mark('shot-second-done')));
      if(mode==='preview')wait('go3',()=>send(tap(Clutter.KEY_Escape),()=>mark('restored')));
     }));
    };
    wait('go1',()=>{
-    if(mode.startsWith('context')) {move(110,mode==='context'?180:260);later(150,()=>{click(3);later(500,firstDone);});}
+    if(mode.startsWith('context')) {move(mode==='context-click'?240:110,mode==='context'?180:260);later(150,()=>{click(3);later(500,firstDone);});}
     else send(first,firstDone,mode.startsWith('picker-ru'));
    });
   };
@@ -423,7 +429,8 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
   assert copied.returncode==0 and copied.stdout==expected,repr(copied.stdout)
  elif mode.startswith('context'):
   menu_y=220 if mode=='context' else 300
-  if distance(pixel('before',120,menu_y),pixel('opened',120,menu_y))<10:
+  menu_x=260 if mode=='context-click' else 120
+  if distance(pixel('before',menu_x,menu_y),pixel('opened',menu_x,menu_y))<10:
    raise RuntimeError('Right-click did not open the tab menu')
   assert active()=='alpha', 'Right-click changed the active tab'
  else:
@@ -462,6 +469,9 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
  elif mode=='preview':
   assert active()=='middle',active()
   (root/'go3').touch();waitfile(root/'restored');assert active()=='alpha',active()
+ elif mode=='context-click':
+  assert distance(pixel('opened',600,300),pixel('second',600,300))>10, 'Click over VTE did not open rename dialog'
+  assert active()=='alpha'
  elif mode.startswith('context'):
   if distance(pixel('before',120,menu_y),pixel('second',120,menu_y))>20:
    raise RuntimeError('Tab menu remained visible after Escape')

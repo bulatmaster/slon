@@ -223,8 +223,14 @@ bool terminal_method(GtkWindow* window, FlMethodCall* call, FlValue** result) {
                std::max(1, number(3))};
     s->active = active;
     s->covered = covered;
-    gtk_overlay_set_overlay_pass_through(
-        GTK_OVERLAY(gtk_widget_get_parent(s->widget)), s->widget, covered);
+    // GtkOverlay pass-through still lets child windows (VTE's input
+    // window) receive clicks. Clip the entire overlay child's input region
+    // while Flutter owns a popup, keeping the live terminal visible.
+    if (auto* layer = gtk_widget_get_parent_window(s->widget)) {
+      auto* empty = covered ? cairo_region_create() : nullptr;
+      gdk_window_input_shape_combine_region(layer, empty, 0, 0);
+      if (empty) cairo_region_destroy(empty);
+    }
     *result = fl_value_new_bool(!s->subsurface);
     if (s->font != number(4)) {
       s->font = number(4);
