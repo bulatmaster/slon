@@ -572,11 +572,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (down && row != null) unawaited(edit(row, 'rename'));
       return true;
     }
-    if (alt && !ctrl && !shift &&
-        (event.logicalKey == LogicalKeyboardKey.arrowLeft || event.logicalKey == LogicalKeyboardKey.arrowRight)) {
-      if (down) unawaited(navigateHistory(event.logicalKey == LogicalKeyboardKey.arrowLeft ? -1 : 1));
-      return true;
-    }
     if (!connection.controlling) return false;
     String? sequence;
     if (ctrl && event.logicalKey == LogicalKeyboardKey.tab) {
@@ -1293,7 +1288,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               'Ctrl+Shift+T - новая вкладка\nCtrl+Shift+W - закрыть вкладку\n'
               'F2 - переименовать вкладку\n'
               'Ctrl+Shift+E - поиск и последние вкладки\n'
-              'Ctrl+Shift+B - боковая панель\nAlt+← / → - история\n'
+              'Ctrl+Shift+B - боковая панель\n'
               'Ctrl+плюс / минус - размер шрифта\nCtrl+0 - сброс размера'),
           ],
         ))),
@@ -1397,12 +1392,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
 
   void quickKey(TerminalKey key, {Set<QuickModifier> extra = const {}}) {
     final modifiers = {...quickModifiers, ...extra};
-    final direction = historyKeyDirection(key, modifiers);
-    if (direction != null) {
-      clearModifiers();
-      unawaited(navigateHistory(direction));
-      return;
-    }
     if (!connection.controlling) return;
     terminalIme?.flush();
     clearModifiers();
@@ -1460,17 +1449,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     LogicalKeyboardKey.pageUp: TerminalKey.pageUp,
     LogicalKeyboardKey.pageDown: TerminalKey.pageDown,
   };
-
-  int? historyKeyDirection(TerminalKey? key, Set<QuickModifier> modifiers) {
-    if (modifiers.length != 1 || !modifiers.contains(QuickModifier.alt)) {
-      return null;
-    }
-    return switch (key) {
-      TerminalKey.arrowLeft => -1,
-      TerminalKey.arrowRight => 1,
-      _ => null,
-    };
-  }
 
   Future<void> copyDesktop() async {
     final selection = desktopTerminalController.selection;
@@ -1652,11 +1630,6 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       if (keyboard.isShiftPressed) QuickModifier.shift,
     };
     final key = _hardwareKeys[event.logicalKey];
-    if (!keyboard.isMetaPressed &&
-        historyKeyDirection(key, {...quickModifiers, ...extra}) != null) {
-      if (event is KeyDownEvent) quickKey(key!, extra: extra);
-      return KeyEventResult.handled;
-    }
     if (event is! KeyDownEvent || !connection.controlling) {
       return KeyEventResult.ignored;
     }
@@ -1917,44 +1890,49 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               ? toggleDesktopSidebar
               : null,
         ) : null,
-        title: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onDoubleTap: desktop ? () => desktopChannel.invokeMethod<void>('maximize') : null,
-          child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              active?['title'] ?? 'SLON',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-            ),
-            if (connection.connected)
-              Text(
-                active?['group'] ?? 'Сессии',
-                style: const TextStyle(fontSize: 11, color: Colors.white54),
-              ),
-          ],
-        ),
-        ),
-        actions: [
+        titleSpacing: 0,
+        title: Row(children: [
           if (connection.connected && connection.controlling) ...[
-            if (desktop && connection is LocalConnection) DesktopMic(connection as LocalConnection, notice),
             IconButton(
-              tooltip: desktop ? 'Назад по сессиям (Alt+←)' : 'Назад по сессиям',
+              tooltip: 'Назад по сессиям',
               onPressed: !historyNavigating && connection.canNavigateHistory(-1)
                   ? () => navigateHistory(-1)
                   : null,
               icon: const Icon(Icons.arrow_back),
             ),
             IconButton(
-              tooltip: desktop ? 'Вперёд по сессиям (Alt+→)' : 'Вперёд по сессиям',
+              tooltip: 'Вперёд по сессиям',
               onPressed: !historyNavigating && connection.canNavigateHistory(1)
                   ? () => navigateHistory(1)
                   : null,
               icon: const Icon(Icons.arrow_forward),
             ),
           ],
+          const SizedBox(width: 8),
+          Expanded(child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onDoubleTap: desktop ? () => desktopChannel.invokeMethod<void>('maximize') : null,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  active?['title'] ?? 'SLON',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                ),
+                if (connection.connected)
+                  Text(
+                    active?['group'] ?? 'Сессии',
+                    style: const TextStyle(fontSize: 11, color: Colors.white54),
+                  ),
+              ],
+            ),
+          )),
+        ]),
+        actions: [
+          if (connection.connected && connection.controlling && desktop && connection is LocalConnection)
+            DesktopMic(connection as LocalConnection, notice),
           if (connection.connected && connection.controlling)
             IconButton(
               tooltip: desktop ? 'Новая вкладка (Ctrl+Shift+T)' : 'Новая вкладка',

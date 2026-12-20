@@ -79,8 +79,6 @@ gboolean key_press(GtkWidget*, GdkEventKey* event, Surface* s) {
       action =
           alt ? (shift ? "prevGroup" : "nextGroup") : (shift ? "prev" : "next");
     if (!mods && key == GDK_KEY_F2) action = "rename";
-    if (alt && !ctrl && !shift && key == GDK_KEY_Left) action = "back";
-    if (alt && !ctrl && !shift && key == GDK_KEY_Right) action = "forward";
     if (alt && !shift && base >= KEY_1 && base <= KEY_0) {
       g_autoptr(FlValue) arg =
           fl_value_new_int((base - KEY_1 + 1) % 10 + (ctrl ? 10 : 0));

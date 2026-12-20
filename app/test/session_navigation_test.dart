@@ -21,6 +21,10 @@ class FakeSessions extends SlonConnection {
   }
   @override
   Future<void> load() async {}
+  final keys = <String>[];
+  @override
+  void key(String value) => keys.add(value);
+
   final visits = ['@24'];
   int visitIndex = 0;
 
@@ -54,6 +58,10 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(home: Workspace(connection: connection)),
     );
+    double x(String tooltip) => tester.getCenter(find.byTooltip(tooltip)).dx;
+    expect(x('Open navigation menu'), lessThan(x('Назад по сессиям')));
+    expect(x('Назад по сессиям'), lessThan(x('Вперёд по сессиям')));
+    expect(x('Вперёд по сессиям'), lessThan(tester.getCenter(find.text('Session 24').first).dx));
     await tester.tap(find.byTooltip('Open navigation menu'));
     await tester.pumpAndSettle();
     expect(
@@ -77,8 +85,9 @@ void main() {
     expect(connection.current?['id'], '@1');
     await tester.tap(find.text('Alt'));
     await tester.tap(find.text('←'));
+    expect(connection.keys.last, '\x1b[1;3D');
     await tester.pumpAndSettle();
-    expect(connection.current?['id'], '@24');
+    expect(connection.current?['id'], '@1');
     await tester.tap(find.byTooltip('Открыть клавиатуру'));
     await tester.pump();
     await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
