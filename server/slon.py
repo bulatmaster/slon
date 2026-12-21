@@ -21,6 +21,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import visit_history as history
 from chat_activity import codex_activity
+from notify import session_title
 from terminal_activity import terminal_activity
 from session_auth import authorized as ssh_session_authorized
 from session_auth import authenticated_device
@@ -198,9 +199,8 @@ def windows(include_activity=True, include_panes=False):
         pane_sizes[p['pane_id']] = p['pane_width'] + 'x' + p['pane_height']
         if wid in rows and p['pane_active'] != '1':
             continue
-        title = p['window_name']
-        if p['@tabby_name_locked'] != '1' and p['pane_current_command'] not in ('bash', 'zsh', 'fish', 'sh'):
-            title = p['pane_title'] or title
+        title = session_title(p['pane_current_command'], p['pane_title'],
+                              p['window_name'], p['@tabby_name_locked'])
         rows[wid] = dict(id=wid, title=title, group=p['@tabby_group'] or 'Default',
                          path=p['@tabby_appearance_key'] or p['pane_current_path'],
                          cwd=p['pane_current_path'], pane=p['pane_id'],

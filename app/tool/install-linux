@@ -48,6 +48,9 @@ if [[ -f "$app_dir/../network/caravan-reverse-ssh.service.in" ]]; then
   install -m 644 "$app_dir/../network/caravan-reverse-ssh.service.in" "$runtime/network/"
 fi
 install -m 755 "$app_dir"/../server/*.py "$runtime/server/"
+if ! python3 "$runtime/server/install_claude_hooks.py"; then
+  printf 'SLON installed without Claude notification hooks. Check Claude settings.\n' >&2
+fi
 install -m 644 "$app_dir/../desktop/tmux.conf" "$app_dir/../desktop/bashrc" "$runtime/desktop/"
 cp -a "$app_dir/../assets" "$runtime/"
 python3 "$app_dir/tool/install-tabby-config.py" "$runtime" \

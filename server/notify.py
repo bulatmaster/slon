@@ -11,6 +11,7 @@ import time
 
 ROOT = Path(__file__).resolve().parent
 ICON = ROOT.parent / 'assets/icon.png'
+CLAUDE_ATTENTION = ('permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input')
 STATE = Path.home() / '.local/state/agent-terminal/notifications'
 
 
@@ -31,13 +32,23 @@ def context(target):
     return rows[0] if rows else None
 
 
+def session_title(command, title, window_name, name_locked):
+    """Use the same display title in the window list and desktop notifications."""
+    if name_locked == '1' or command in ('bash', 'zsh', 'fish', 'sh'):
+        return window_name
+    if command == 'claude':
+        # Claude prefixes OSC titles with an asterisk that may render as a green emoji.
+        title = re.sub(r'^✳[\ufe0e\ufe0f]? +', '', title)
+    return title or window_name
+
+
 def event_kind(source, payload):
     if source == 'codex':
         return 'done' if payload.get('type') == 'agent-turn-complete' else None
     if source == 'claude':
         if payload.get('hook_event_name') == 'Stop':
             return 'done'
-        if payload.get('notification_type') in ('permission_prompt', 'elicitation_dialog', 'elicitation_url_dialog', 'agent_needs_input'):
+        if payload.get('notification_type') in CLAUDE_ATTENTION:
             return 'attention'
         return None
     return 'bell' if source == 'bell' else None
@@ -71,10 +82,7 @@ def main(argv):
     if source == 'bell' and command not in ('codex', 'claude'):
         return
     project = clean(group if group and group != 'Default' else Path(cwd).name)
-    # Match the sidebar, including titles explicitly renamed by the user.
-    if name_locked == '1' or command in ('bash', 'zsh', 'fish', 'sh') or not title:
-        title = window_name
-    title = clean(title)
+    title = clean(session_title(command, title, window_name, name_locked))
     if not title or title.startswith(os.environ.get('USER', '') + '@'):
         title = project
     summary = f'🔔 {title}'
