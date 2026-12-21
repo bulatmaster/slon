@@ -1,3 +1,7 @@
+import shutil
+import subprocess
+import tempfile
+import time
 import sys
 import unittest
 from pathlib import Path
@@ -31,3 +35,40 @@ class CodexTablesTest(unittest.TestCase):
         read.side_effect = [b'a|b\n---|---\nx|y', b'buffer2\nbuffer1\n']
         convert_copy('test', 'buffer1')
         write.assert_not_called()
+
+    def test_key_value_and_numeric_tables(self):
+        tables = ('| Показатель | Оценка |\n|---|---|\n| Страна | 🇮🇳 Индия |\n\n'
+                  '| Цена продажи | Разница |\n|---:|---:|\n| $550 | $124 |')
+        self.assertEqual(plain_tables(tables),
+                         '- Страна: 🇮🇳 Индия\n\n- Цена продажи: $550, Разница: $124')
+
+    @unittest.skipUnless(shutil.which('tmux'), 'requires tmux')
+    def test_direct_load_buffer_in_codex(self):
+        desktop = Path(__file__).resolve().parents[1] / 'desktop'
+        hook = next(line for line in (desktop / 'tmux.conf').read_text().splitlines()
+                    if line.startswith('set-hook -g after-load-buffer[52]'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'codex').symlink_to(shutil.which('sleep'))
+            tmux = ['tmux', '-S', str(root / 'socket')]
+            subprocess.run([*tmux, '-f', '/dev/null', 'new-session', '-d',
+                            f'PATH={root}:$PATH exec codex 15'], check=True)
+            try:
+                subprocess.run([*tmux, 'source-file', '-'],
+                               input=hook.replace('@SLON_DESKTOP@', str(desktop)) + '\n',
+                               text=True, check=True)
+                for _ in range(50):
+                    if subprocess.check_output([*tmux, 'display-message', '-p',
+                                                '#{pane_current_command}']).strip() == b'codex':
+                        break
+                    time.sleep(.02)
+                subprocess.run([*tmux, 'load-buffer', '-w', '-'],
+                               input=b'A|B\n---|---\nx|y', check=True)
+                for _ in range(50):
+                    result = subprocess.check_output([*tmux, 'save-buffer', '-'])
+                    if result == b'- A: x, B: y':
+                        break
+                    time.sleep(.02)
+                self.assertEqual(result, b'- A: x, B: y')
+            finally:
+                subprocess.run([*tmux, 'kill-server'], check=True)
