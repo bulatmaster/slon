@@ -33,13 +33,14 @@ def context(target):
 
 
 def session_title(command, title, window_name, name_locked):
-    """Use the same display title in the window list and desktop notifications."""
+    """Keep the CLI's marker separate from the editable session name."""
     if name_locked == '1' or command in ('bash', 'zsh', 'fish', 'sh'):
-        return window_name
+        return '', window_name
     if command == 'claude':
-        # Claude prefixes OSC titles with an asterisk that may render as a green emoji.
-        title = re.sub(r'^✳[\ufe0e\ufe0f]? +', '', title)
-    return title or window_name
+        marker = re.match(r'^✳[\ufe0e\ufe0f]? +', title)
+        if marker:
+            return '✳', title[marker.end():] or window_name
+    return '', title or window_name
 
 
 def event_kind(source, payload):
@@ -82,9 +83,12 @@ def main(argv):
     if source == 'bell' and command not in ('codex', 'claude'):
         return
     project = clean(group if group and group != 'Default' else Path(cwd).name)
-    title = clean(session_title(command, title, window_name, name_locked))
+    marker, title = session_title(command, title, window_name, name_locked)
+    title = clean(title)
     if not title or title.startswith(os.environ.get('USER', '') + '@'):
         title = project
+    if marker:
+        title = f'{marker}\ufe0e {title}'
     summary = f'🔔 {title}'
     STATE.mkdir(parents=True, exist_ok=True)
     key = socket.replace('/', '_') + window

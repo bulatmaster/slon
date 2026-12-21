@@ -51,6 +51,26 @@ class SlowPreviewConnection extends DesktopConnection {
 }
 
 void main() {
+  testWidgets('Claude marker uses the terminal font in the sidebar and header', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    await tester.binding.setSurfaceSize(const Size(1400, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final connection = DesktopConnection()..windows = [
+      {'id': '@1', 'title': 'Claude chat', 'titleMarker': '✳', 'group': 'Project', 'active': true},
+      {'id': '@2', 'title': 'Other', 'group': 'Project', 'active': false, 'bell': true},
+    ];
+    await tester.pumpWidget(MaterialApp(home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    expect(find.text('✳'), findsNWidgets(2));
+    expect(find.text('Claude chat'), findsNWidgets(2));
+    for (final marker in tester.widgetList<Text>(find.text('✳'))) {
+      expect(marker.style?.fontFamily, 'DejaVu Sans Mono');
+    }
+    expect(find.byIcon(Icons.notifications_active), findsOneWidget);
+  });
+
   testWidgets('Linux header drags across both panels without clicking controls', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;

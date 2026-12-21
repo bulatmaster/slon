@@ -1,5 +1,6 @@
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'session_title.dart';
 
 class SessionPicker extends StatefulWidget {
   const SessionPicker({super.key, required this.windows, required this.recent, required this.onPreview});
@@ -82,7 +83,7 @@ class _SessionPickerState extends State<SessionPicker> {
             controller: scroll, itemCount: rows.length, itemExtent: 56,
             itemBuilder: (_, index) { final row = rows[index]; return ListTile(
               selected: index == selected, selectedTileColor: const Color(0x308fbd89),
-              title: Text('${row['title']}', maxLines: 1, overflow: TextOverflow.ellipsis),
+              title: SessionTitle(row),
               subtitle: Text('${row['group']}', maxLines: 1, overflow: TextOverflow.ellipsis),
               onTap: () => Navigator.pop(context, row['id']),
             ); },

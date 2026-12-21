@@ -18,12 +18,12 @@ class NotificationTest(unittest.TestCase):
         self.assertEqual(len(row), 9)
         self.assertEqual(row[-1], '')
 
-    def test_strip_only_claude_automatic_title_marker(self):
+    def test_separate_only_claude_automatic_title_marker(self):
         for marker in ('✳', '✳️', '✳︎'):
-            self.assertEqual(notify.session_title('claude', marker + ' Чат ✳', 'Shell', ''), 'Чат ✳')
-        self.assertEqual(notify.session_title('claude', '✳ Чат', '✳ Моё имя', '1'), '✳ Моё имя')
-        self.assertEqual(notify.session_title('codex', '✳ Чат', 'Shell', ''), '✳ Чат')
-        self.assertEqual(notify.session_title('claude', '✳ ', 'Shell', ''), 'Shell')
+            self.assertEqual(notify.session_title('claude', marker + ' Чат ✳', 'Shell', ''), ('✳', 'Чат ✳'))
+        self.assertEqual(notify.session_title('claude', '✳ Чат', '✳ Моё имя', '1'), ('', '✳ Моё имя'))
+        self.assertEqual(notify.session_title('codex', '✳ Чат', 'Shell', ''), ('', '✳ Чат'))
+        self.assertEqual(notify.session_title('claude', '✳ ', 'Shell', ''), ('✳', 'Shell'))
 
     def test_install_claude_hooks_once_without_codex(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(

@@ -20,6 +20,7 @@ import 'terminal_ime.dart';
 import 'terminal_links.dart';
 import 'session_groups.dart';
 import 'session_picker.dart';
+import 'session_title.dart';
 import 'pairing_screen.dart';
 import 'desktop_pairing.dart';
 import 'desktop_relay.dart';
@@ -773,7 +774,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     tooltip: 'Действия с вкладкой',
     onSelected: (v) => edit(row, v),
     itemBuilder: (_) => [
-      PopupMenuItem(enabled: false, child: Text(row['title'], maxLines: 2)),
+      PopupMenuItem(enabled: false, child: SessionTitle(row, maxLines: 2)),
       PopupMenuItem(
         value: 'memory',
         child: Text(
@@ -803,8 +804,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
           children: [
             Padding(
               padding: const EdgeInsets.all(20),
-              child: Text(
-                row['title'],
+              child: SessionTitle(
+                row,
                 style: const TextStyle(fontWeight: FontWeight.w600),
               ),
             ),
@@ -846,7 +847,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     final action = await showMenu<String>(context: context,
       position: RelativeRect.fromRect(position & const Size(1, 1), Offset.zero & overlay.size),
       items: [
-        PopupMenuItem(enabled: false, child: Text('${row['title']}', maxLines: 1, overflow: TextOverflow.ellipsis)),
+        PopupMenuItem(enabled: false, child: SessionTitle(row)),
         PopupMenuItem(value: 'memory', child: Text(row['sleeping'] == true ? 'Вернуть в память' : 'Выгрузить из памяти')),
         const PopupMenuItem(value: 'tag', child: Text('Цвет метки')),
         PopupMenuItem(value: 'rename', child: shortcutMenuLabel('Переименовать', row['active'] == true ? 'F2' : '')),
@@ -1026,10 +1027,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   size: 9,
                   semanticLabel: tag.$1,
                 ),
-          title: Text(
-            row['title'],
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
+          title: SessionTitle(
+            row,
             style: TextStyle(
               fontSize: 14,
               color: row['active'] == true
@@ -1915,10 +1914,8 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  active?['title'] ?? 'SLON',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+                SessionTitle(
+                  active,
                   style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                 ),
                 if (connection.connected)

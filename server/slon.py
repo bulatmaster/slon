@@ -199,8 +199,8 @@ def windows(include_activity=True, include_panes=False):
         pane_sizes[p['pane_id']] = p['pane_width'] + 'x' + p['pane_height']
         if wid in rows and p['pane_active'] != '1':
             continue
-        title = session_title(p['pane_current_command'], p['pane_title'],
-                              p['window_name'], p['@tabby_name_locked'])
+        marker, title = session_title(p['pane_current_command'], p['pane_title'],
+                                      p['window_name'], p['@tabby_name_locked'])
         rows[wid] = dict(id=wid, title=title, group=p['@tabby_group'] or 'Default',
                          path=p['@tabby_appearance_key'] or p['pane_current_path'],
                          cwd=p['pane_current_path'], pane=p['pane_id'],
@@ -208,6 +208,8 @@ def windows(include_activity=True, include_panes=False):
                          sleeping=p['@agent_sleeping'] == '1', manual=p['@tabby_name_locked'] == '1',
                          chatTag=p['@slon_chat_tag'], command=p['pane_current_command'],
                          paneTitle=p['pane_title'], inputActivity=p['@slon_input_activity'])
+        if marker:
+            rows[wid]['titleMarker'] = marker
     result = list(rows.values())
     activity, output_activity = {}, {}
     if include_activity:
