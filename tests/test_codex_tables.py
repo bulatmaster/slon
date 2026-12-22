@@ -16,13 +16,13 @@ class CodexTablesTest(unittest.TestCase):
         table = ('| Код | Количество | Цена за шт. |\n|---|---:|:---:|\n'
                  '| A-1 | 2 | ~$4 000* |\n| Итого | 2 | $8 000 |\n')
         self.assertEqual(plain_tables('До\n\n' + table + '\n* Оценка.'),
-                         'До\n\n- Код: A-1, Количество: 2, Цена за шт.: ~$4 000*\n'
-                         '- Итого, Количество: 2, Цена за шт.: $8 000\n\n* Оценка.')
+                         'До\n\n- Код: A-1\n  Количество: 2\n  Цена за шт.: ~$4 000*\n\n'
+                         '- Итого\n  Количество: 2\n  Цена за шт.: $8 000\n\n* Оценка.')
 
     def test_multiple_and_escaped(self):
         table = 'A | B | C\r\n---|---|---\r\nx\\|y | | 0'
         self.assertEqual(plain_tables(table + '\r\n\r\n' + table),
-                         '- A: x|y, C: 0\r\n\r\n- A: x|y, C: 0')
+                         '- A: x|y\r\n  C: 0\r\n\r\n- A: x|y\r\n  C: 0')
 
     def test_unchanged(self):
         for text in ('ls | grep abc', '|x|y|\n|---|---|\n|1|2|3|',
@@ -40,7 +40,7 @@ class CodexTablesTest(unittest.TestCase):
         tables = ('| Показатель | Оценка |\n|---|---|\n| Страна | 🇮🇳 Индия |\n\n'
                   '| Цена продажи | Разница |\n|---:|---:|\n| $550 | $124 |')
         self.assertEqual(plain_tables(tables),
-                         '- Страна: 🇮🇳 Индия\n\n- Цена продажи: $550, Разница: $124')
+                         '- Показатель: Страна\n  Оценка: 🇮🇳 Индия\n\n- Цена продажи: $550\n  Разница: $124')
 
     @unittest.skipUnless(shutil.which('tmux'), 'requires tmux')
     def test_direct_load_buffer_in_codex(self):
@@ -66,9 +66,18 @@ class CodexTablesTest(unittest.TestCase):
                                input=b'A|B\n---|---\nx|y', check=True)
                 for _ in range(50):
                     result = subprocess.check_output([*tmux, 'save-buffer', '-'])
-                    if result == b'- A: x, B: y':
+                    if result == b'- A: x\n  B: y':
                         break
                     time.sleep(.02)
-                self.assertEqual(result, b'- A: x, B: y')
+                self.assertEqual(result, b'- A: x\n  B: y')
             finally:
                 subprocess.run([*tmux, 'kill-server'], check=True)
+
+    def test_suggestions(self):
+        table = ('| Предложение | Моя оценка |\n|---|---|\n'
+                 '| Урок → занятие | ✅ Согласен |\n'
+                 '| Обучение → практика, репетиция | 🟡 Если соответствует действительности |')
+        self.assertEqual(plain_tables(table),
+                         '- Предложение: Урок → занятие\n  Моя оценка: ✅ Согласен\n\n'
+                         '- Предложение: Обучение → практика, репетиция\n'
+                         '  Моя оценка: 🟡 Если соответствует действительности')

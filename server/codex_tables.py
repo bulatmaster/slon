@@ -34,8 +34,7 @@ def plain_tables(text):
             rule = cells(lines[i + 1])
             if (len(headers) >= 2 and len(rule) == len(headers)
                     and all(headers) and all(re.fullmatch(':?-+:?', col) for col in rule)):
-                key_value = (len(headers) == 2 and headers[0].casefold() in
-                             ('показатель', 'параметр', 'критерий', 'поле', 'parameter', 'field'))
+                newline = line[len(line.rstrip('\r\n')):] or '\n'
                 rows = []
                 end = i + 2
                 while end < len(lines):
@@ -46,14 +45,12 @@ def plain_tables(text):
                     fields = [f'{key}: {value}' for key, value in zip(headers, values) if value]
                     if not fields:
                         break
-                    if key_value and all(values):
-                        fields = [f'{values[0]}: {values[1]}']
-                    elif values[0].casefold().rstrip(':') in ('итого', 'всего', 'total'):
+                    if values[0].casefold().rstrip(':') in ('итого', 'всего', 'total'):
                         fields[0] = values[0].rstrip(':')
-                    rows.append('- ' + ', '.join(fields) + ending)
+                    rows.append('- ' + (newline + '  ').join(fields) + ending)
                     end += 1
                 if rows:
-                    output.extend(rows)
+                    output.append(newline.join(rows))
                     i = end
                     continue
         output.append(line)
