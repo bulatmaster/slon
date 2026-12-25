@@ -450,6 +450,33 @@ class ServerTest(unittest.TestCase):
         self.call('close')
         self.assertEqual(len(server.windows()), 1)
 
+    def test_unassigned_windows_follow_cwd_without_inheriting_project_tags(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory) / '_environment'
+            folder.mkdir()
+            ids = [server.tmux('new-window', '-d', '-P', '-F', '#{window_id}',
+                               '-t', 'projects:', '-c', str(folder), 'bash --noprofile --norc')
+                   for _ in range(2)]
+            server.tmux('set-option', '-w', '-t', ids[0], '@tabby_group', 'Default')
+            server.tmux('set-option', '-w', '-t', ids[0], '@tabby_appearance_key', '/old')
+            server.option('@tabby_project_tag_keys', json.dumps({'_environment': '/other/_environment'}))
+            with patch.object(server, 'read_project_tags', return_value={'/other/_environment': 'red'}):
+                rows = {r['id']: r for r in self.call('list')['windows']}
+            for wid in ids:
+                self.assertEqual(rows[wid]['group'], '_environment')
+                self.assertEqual(rows[wid]['path'], str(folder))
+                self.assertEqual(rows[wid]['tag'], '')
+                self.assertFalse(rows[wid]['canTag'])
+            server.tmux('set-option', '-w', '-t', self.first['id'], '@tabby_group', '_environment')
+            rows = {r['id']: r for r in self.call('list')['windows']}
+            self.assertEqual(rows[self.first['id']]['group'], '_environment')
+            self.assertEqual(rows[ids[0]]['group'], str(folder))
+
+    def test_folder_names_are_disambiguated_only_while_needed(self):
+        rows = [dict(group='Default', cwd=path) for path in ('/a/demo', '/b/demo', '/', '')]
+        server.group_default_windows(rows)
+        self.assertEqual([r['group'] for r in rows], ['/a/demo', '/b/demo', '/', 'Default'])
+
     def test_project_tags_share_tabby_state_without_claiming_terminal(self):
         server.tmux('set-option', '-w', '-t', self.first['id'], '@tabby_group', 'Parent')
         keys = {'Parent': '/projects/parent', 'Child': '/projects/parent/child'}

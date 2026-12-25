@@ -250,6 +250,22 @@ def windows(include_activity=True, include_panes=False):
     return result
 
 
+def group_default_windows(rows):
+    """Use the active pane's directory for windows without a Tabby project."""
+    projects = {row['group'] for row in rows if row['group'] != 'Default'}
+    folders = {}
+    pending = []
+    for row in rows:
+        if row['group'] == 'Default' and os.path.isabs(row['cwd']):
+            path = os.path.normpath(row['cwd'])
+            name = os.path.basename(path) or path
+            folders.setdefault(name, set()).add(path)
+            row['path'] = path
+            pending.append((row, name))
+    for row, name in pending:
+        row['group'] = row['path'] if len(folders[name]) > 1 or name in projects else name
+
+
 def read_project_tags():
     try:
         tags = json.loads(PROJECT_TAGS_PATH.read_text(encoding='utf-8'))
@@ -369,6 +385,8 @@ def _api(request):
                 row['path'] = os.path.normpath(key)
             row['tag'] = tags.get(key, '')
             row['canTag'] = bool(key and os.path.isabs(key))
+        # A folder can share a name with an unrelated, inactive tagged project.
+        group_default_windows(rows)
         available = [row['id'] for row in rows]
         current = next((row['id'] for row in rows if row['active']), None)
         items, index = history.read(tmux, SESSION, current, available)

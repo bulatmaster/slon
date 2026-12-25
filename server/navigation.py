@@ -8,7 +8,7 @@ import sys
 
 
 def tmux(*args):
-    return subprocess.check_output(['tmux', *args], text=True, timeout=3).strip()
+    return subprocess.check_output(['tmux', *args], text=True, timeout=3).rstrip('\n')
 
 
 def memory_key(group):
@@ -16,13 +16,15 @@ def memory_key(group):
 
 
 def windows(session):
-    fmt = '#{window_id}\x1f#{@tabby_group}\x1f#{@tabby_pinned}\x1f#{window_name}'
+    fmt = '#{window_id}\x1f#{@tabby_group}\x1f#{@tabby_pinned}\x1f#{window_name}\x1f#{pane_current_path}'
     result = []
     for line in tmux('list-windows', '-t', session, '-F', fmt).splitlines():
         parts = line.split('\x1f')
-        if len(parts) != 4 or parts[3].startswith('_tabby_'):
+        if len(parts) != 5 or parts[3].startswith('_tabby_'):
             continue
-        wid, group, pinned, _ = parts
+        wid, group, pinned, _, cwd = parts
+        if group in ('', 'Default') and cwd.startswith('/'):
+            group = cwd  # Stable even when another folder with the same name opens.
         result.append((wid, 'Pinned' if pinned == '1' else group or 'Default'))
     return result
 
@@ -60,6 +62,8 @@ def choose(rows, current, mode, number, last=''):
 
 
 def reveal_group(group):
+    if group.startswith('/'):
+        group = 'Default'  # Tabby still owns a single fallback group.
     subprocess.run([str(Path.home()/'.local/share/agent-terminal/tabby/bin/tabby'),
                     'hook', 'toggle-group-collapse', group, 'expand'],
                    check=True, timeout=3, stdout=subprocess.DEVNULL)
@@ -81,6 +85,10 @@ def main(args):
     session = tmux('display-message', '-c', client, '-p', '#{session_id}')
     current = tmux('display-message', '-c', client, '-p', '#{window_id}')
     rows = windows(session)
+    if any(group.startswith('/') for _, group in rows):
+        # Match the sidebar's project path order, keeping tab order within each group.
+        paths = json.loads(tmux('show-options', '-t', session, '-qv', '@tabby_project_tag_keys') or '{}')
+        rows.sort(key=lambda item: paths.get(item[1]) or item[1])
     remember(session, current)
     last = ''
     groups = list(dict.fromkeys(g for _, g in rows))

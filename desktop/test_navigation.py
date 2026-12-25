@@ -1,9 +1,23 @@
 import unittest
-from navigation import choose, adjacent_group_number
+from unittest.mock import patch
+from navigation import choose, adjacent_group_number, windows
 
 
 class NavigationTest(unittest.TestCase):
     rows = [('@8', 'one'), ('@2', 'one'), ('@5', 'two'), ('@9', 'two')]
+
+    def test_unassigned_windows_use_directory_identity_for_shortcuts(self):
+        output = '\n'.join('\x1f'.join(row) for row in [
+            ('@1', 'Default', '', 'shell', '/a/demo'),
+            ('@2', 'Default', '', 'shell', '/b/demo'),
+            ('@3', '', '', 'shell', '/a/demo'),
+            ('@4', 'project', '', 'shell', '/a/demo/src'),
+        ])
+        with patch('navigation.tmux', return_value=output):
+            rows = windows('projects')
+        self.assertEqual(choose(rows, '@1', 'tab', 2), '@3')
+        self.assertEqual(choose(rows, '@1', 'group', 2), '@2')
+        self.assertEqual(rows[-1], ('@4', 'project'))
 
     def test_local_number_is_not_global_index(self):
         self.assertEqual(choose(self.rows, '@5', 'tab', 2), '@9')
