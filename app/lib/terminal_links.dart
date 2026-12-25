@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:xterm/xterm.dart';
 
 class SlonTerminal extends Terminal {
@@ -107,8 +109,7 @@ Uri? _supportedUri(String value, {required bool allowLocalFiles}) {
   final web = _webUri(value);
   if (web != null || !allowLocalFiles || value.length > 8192 || _invalidUrlChars.hasMatch(value)) return web;
   final uri = Uri.tryParse(value);
-  if (uri == null || uri.scheme != 'file' || (uri.host.isNotEmpty && uri.host != 'localhost') ||
-      !uri.path.startsWith('/') || uri.hasQuery || uri.hasFragment || uri.hasPort || uri.userInfo.isNotEmpty ||
+  if (uri == null || !uri.path.startsWith('/') || uri.hasQuery || uri.hasFragment ||
       !value.toLowerCase().startsWith('file://')) {
     return null;
   }
@@ -119,7 +120,18 @@ Uri? _supportedUri(String value, {required bool allowLocalFiles}) {
   } on FormatException {
     return null;
   }
-  return uri;
+  return localFileUri(uri);
+}
+
+/// Codex includes the machine name in OSC 8 links. Give GTK a local URI
+/// only when the authority names this machine, without resolving aliases.
+Uri? localFileUri(Uri uri) {
+  if (uri.scheme != 'file' || uri.hasPort || uri.userInfo.isNotEmpty) return null;
+  if (uri.host.isEmpty) return uri;
+  if (uri.host != 'localhost' && uri.host != Platform.localHostname.toLowerCase()) {
+    return null;
+  }
+  return uri.replace(host: '');
 }
 
 final _invalidUrlChars = RegExp(r'[\s\x00-\x1f\x7f]');

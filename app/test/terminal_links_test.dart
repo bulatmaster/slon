@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/foundation.dart';
@@ -138,8 +139,27 @@ void main() {
     expect(terminalLinkAt(terminal, const CellOffset(10, 1)), isNull);
   });
 
+  test('Codex OSC 8 links with the local hostname open as local files', () {
+    final file = Uri.file('/tmp/идеи 40%.html');
+    for (final host in ['localhost', Platform.localHostname.toUpperCase()]) {
+      final terminal = SlonTerminal();
+      final link = file.replace(host: host);
+      terminal.write('\x1b]8;;$link\x1b\\Отчёт\x1b]8;;\x1b\\');
+      const cell = CellOffset(2, 0);
+      expect(terminalLinkAt(terminal, cell), isNull);
+      expect(terminalLinkAt(terminal, cell, allowLocalFiles: true), file);
+    }
+  });
+
   test('Reject remote file hosts and unsafe schemes on the desktop', () {
-    for (final destination in ['file://remote.example/etc/passwd', 'javascript:alert(1)', 'file:///tmp/test%00.png']) {
+    for (final destination in [
+      'file://remote.example/etc/passwd',
+      'file://${Platform.localHostname}.example/tmp/report.html',
+      'file://user@${Platform.localHostname}/tmp/report.html',
+      'file://${Platform.localHostname}:123/tmp/report.html',
+      'javascript:alert(1)',
+      'file:///tmp/test%00.png',
+    ]) {
       final terminal = SlonTerminal();
       terminal.write('\x1b]8;;$destination\x07Нажать\x1b]8;;\x07');
       expect(terminalLinkAt(terminal, const CellOffset(0, 0), allowLocalFiles: true), isNull);

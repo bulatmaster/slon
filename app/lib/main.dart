@@ -1498,8 +1498,10 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         local.recordTerminalInput('key');
       case 'vteLink':
         final link = value as String;
-        final url = link.startsWith('/') ? Uri.file(link) : Uri.tryParse(link);
-        if (url == null || !{'https', 'http', 'file'}.contains(url.scheme)) return;
+        final uri = link.startsWith('/') ? Uri.file(link) : Uri.tryParse(link);
+        if (uri == null) return;
+        final url = uri.isScheme('https') || uri.isScheme('http') ? uri : localFileUri(uri);
+        if (url == null) return;
         try {
           await desktopChannel.invokeMethod<void>('openUrl', url.toString());
         } catch (_) {

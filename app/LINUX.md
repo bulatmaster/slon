@@ -18,7 +18,7 @@ Android release требует `~/keys/slon-signing.properties` с параме�
 
 Проверка горячих клавиш в таком же изолированном GNOME: `python3 app/tool/test-gnome-shortcuts.py --mode picker`. Режимы `picker-terminal`, `picker-ru`, `close`, `order` и `preview` проверяют фокус терминала, русскую раскладку, подтверждение закрытия, порядок вкладок и отмену предварительного просмотра.
 
-Открытие файлов можно проверить в изолированном GNOME: `--mode open-real-file` и `--mode open-real-command` запускают системный просмотрщик PNG командами `xdg-open` и `open`, а `--mode open-file-link` и `--mode open-file-osc` проверяют нажатие на путь и ссылку на файл с пробелами через тестовый обработчик. Для проверки настоящего просмотрщика нужен GNOME Loupe.
+Открытие файлов можно проверить в изолированном GNOME: `--mode open-real-file` и `--mode open-real-command` запускают системный просмотрщик PNG командами `xdg-open` и `open`, а `--mode open-file-link` и `--mode open-file-osc` проверяют нажатие на путь и ссылку на файл с пробелами через тестовый обработчик. Режим `--mode open-file-html` проверяет Ctrl+клик по ссылке Codex вида `file://имя-компьютера/путь` и передачу локального пути тестовому браузеру. Для проверки настоящего просмотрщика нужен GNOME Loupe.
 
 Режимы `interrupt` и `terminal-controls` проверяют, что Ctrl+C прерывает терминальную команду, а Ctrl+C и Ctrl+D передаются работающей в сыром режиме терминала программе.
 

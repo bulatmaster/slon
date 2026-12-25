@@ -3,7 +3,7 @@
 import argparse,json,os,shutil,signal,subprocess,tempfile,time
 from pathlib import Path
 parser=argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','context-click','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
+parser.add_argument('--mode',choices=('picker','picker-terminal','picker-ru-terminal','picker-ru','settings','close','order','order-reverse','order-activity','order-migrate','preview','context','context-inactive','context-click','paste','paste-image','copy','copy-multiline','copy-program','copy-shift','open-program','open-file','open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale','open-codex-label','open-codex-file','open-codex-real-file','open-file-link','open-file-osc','open-file-html','open-link','open-link-long','terminal-controls','interrupt'),default='picker')
 mode=parser.parse_args().mode
 repo=Path(__file__).resolve().parents[2]
 installed=Path.home()/'.local/opt/slon-flutter'
@@ -198,13 +198,16 @@ try:
    subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-w','-t','projects:'+str(i),option,value],check=True)
   if mode in ('order-activity','order-migrate'):
    subprocess.run(['tmux','-L',env['SLON_SOCKET'],'set-option','-w','-t','projects:'+str(i),'@slon_input_activity',str(int(time.time())+[1000,800,900][i])],check=True)
- if mode in ('open-program','open-file','open-file-link','open-file-osc','open-codex-label','open-codex-file') or mode.startswith('open-link'):
+ file_link=mode in ('open-file-link','open-file-osc','open-file-html')
+ browser_file=file_link or mode in ('open-file','open-codex-file')
+ test_browser=browser_file or mode in ('open-program','open-codex-label') or mode.startswith('open-link')
+ if test_browser:
   apps=root/'data/applications';apps.mkdir(parents=True,exist_ok=True)
   launcher=root/'browser.py'
   launcher.write_text("import pathlib,sys; pathlib.Path(%r).write_text(sys.argv[1])" % str(root/'browser-url'))
-  (apps/'slon-test-browser.desktop').write_text('[Desktop Entry]\\nType=Application\\nName=SLON test browser\\nExec=/usr/bin/python3 '+str(launcher)+' %u\\nMimeType=application/pdf;image/png;x-scheme-handler/http;x-scheme-handler/https;\\nNoDisplay=true\\n')
+  (apps/'slon-test-browser.desktop').write_text('[Desktop Entry]\\nType=Application\\nName=SLON test browser\\nExec=/usr/bin/python3 '+str(launcher)+' %u\\nMimeType=application/pdf;image/png;text/html;x-scheme-handler/http;x-scheme-handler/https;\\nNoDisplay=true\\n')
   config=root/'config/mimeapps.list';config.parent.mkdir(parents=True,exist_ok=True)
-  config.write_text('[Default Applications]\\nx-scheme-handler/http=slon-test-browser.desktop;\\nx-scheme-handler/https=slon-test-browser.desktop;\\nimage/png=slon-test-browser.desktop;\\napplication/pdf=slon-test-browser.desktop;\\n')
+  config.write_text('[Default Applications]\\nx-scheme-handler/http=slon-test-browser.desktop;\\nx-scheme-handler/https=slon-test-browser.desktop;\\nimage/png=slon-test-browser.desktop;\\ntext/html=slon-test-browser.desktop;\\napplication/pdf=slon-test-browser.desktop;\\n')
  if mode in ('open-real-file','open-real-command','open-xdg-wrapper','open-xdg-stale'):
   config=root/'config/mimeapps.list';config.parent.mkdir(parents=True,exist_ok=True)
   config.write_text('[Default Applications]\\nimage/png=org.gnome.Loupe.desktop;\\n')
@@ -266,14 +269,21 @@ try:
  image=(bytes.fromhex('89504e470d0a1a0a')+
         png_chunk(b'IHDR',struct.pack('>IIBBBBB',1,1,8,2,0,0,0))+
         png_chunk(b'IDAT',zlib.compress(bytes([0,255,0,0])))+png_chunk(b'IEND',b''))
- if mode in ('open-file-link','open-file-osc'):
-  target=root/('test image.png' if mode=='open-file-osc' else 'test-image.png');target.write_bytes(image)
+ if file_link:
+  if mode=='open-file-html':
+   import socket
+   target=root/'идеи 40%.html';target.write_text('<!doctype html><title>Report</title>')
+   uri=target.as_uri().replace('file://','file://'+socket.gethostname(),1)
+  else:
+   target=root/('test image.png' if mode=='open-file-osc' else 'test-image.png');target.write_bytes(image)
+   uri=target.as_uri()
+  label='SLON_FILE_OPEN' if mode!='open-file-link' else str(target)
   pathfile=root/'path.txt'
-  pathfile.write_text(('\\x1b]8;;'+target.as_uri()+'\\x07SLON_IMAGE_OPEN\\x1b]8;;\\x07' if mode=='open-file-osc' else str(target))+'\\n')
+  pathfile.write_text(('\x1b]8;;'+uri+'\x07'+label+'\x1b]8;;\x07' if mode!='open-file-link' else label)+'\\n')
   command='cat '+shlex.quote(str(pathfile))
   subprocess.run(['tmux','-L',env['SLON_SOCKET'],'send-keys','-t','projects:0',command,'Enter'],check=True)
   for _ in range(50):
-   if ('SLON_IMAGE_OPEN' if mode=='open-file-osc' else str(target)) in tmux('capture-pane','-p','-J','-t','projects:0').splitlines(): break
+   if label in tmux('capture-pane','-p','-J','-t','projects:0').splitlines(): break
    time.sleep(.1)
   else: raise RuntimeError('Test file path was not printed in the terminal')
  if mode=='interrupt':
@@ -366,7 +376,7 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
   waitfile(root/'real-viewer')
   print('Terminal started the real GNOME image viewer.')
   raise SystemExit(0)
- if mode in ('open-program','open-file','open-file-link','open-file-osc','open-codex-label','open-codex-file') or mode.startswith('open-link'):
+ if test_browser:
   if mode=='open-program':
    subprocess.run(['tmux','-L',env['SLON_SOCKET'],'send-keys','-t','projects:0',
                    'xdg-open https://example.invalid/slon-test','Enter'],check=True)
@@ -377,10 +387,11 @@ finally: termios.tcsetattr(fd,termios.TCSADRAIN,old)
   if os.environ.get('SLON_TEST_CAPTURE')=='1':
    shot('before');import shutil;shutil.copyfile(root/'screenshot-before.png','/tmp/slon-link-debug.png')
   waitfile(root/'browser-url')
-  expected='https://example.invalid/synthetic' if mode=='open-codex-label' else value if mode.startswith('open-link') else str(target) if mode in ('open-file','open-file-link','open-file-osc','open-codex-file') else 'https://example.invalid/slon-test'
+  expected='https://example.invalid/synthetic' if mode=='open-codex-label' else value if mode.startswith('open-link') else str(target) if browser_file else 'https://example.invalid/slon-test'
   actual=(root/'browser-url').read_text()
-  if mode in ('open-file','open-file-link','open-file-osc','open-codex-file') and actual.startswith('file://'):
+  if browser_file and actual.startswith('file://'):
    from urllib.parse import unquote,urlparse
+   assert not urlparse(actual).netloc, f'Expected a local file: {actual!r}'
    actual=unquote(urlparse(actual).path)
   assert actual==expected, f'Opened URL differs: {actual!r}'
   print('Terminal browser integration passed:',mode)
