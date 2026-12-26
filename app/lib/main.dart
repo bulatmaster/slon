@@ -924,7 +924,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         )
         .length;
     final indent = depth.clamp(0, 5) * 10.0;
-    final headerColor = active ? green : const Color(0xffdedfdc);
+    final headerColor = active ? green : const Color(0xffbec4bf);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -932,8 +932,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
         Padding(
           padding: EdgeInsetsDirectional.fromSTEB(8 + indent, 3, 8, 1),
           child: Material(
-            color: active ? const Color(0xff303b31) : const Color(0xff2c302d),
-            borderRadius: BorderRadius.circular(7),
+            type: MaterialType.transparency,
             child: Semantics(
               header: true,
               expanded: expanded,
@@ -978,7 +977,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                           style: TextStyle(
                             fontSize: 13,
                             color: headerColor,
-                            fontWeight: FontWeight.w700,
+                            fontWeight: FontWeight.w500,
                           ),
                         ),
                       ),
