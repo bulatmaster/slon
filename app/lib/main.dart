@@ -930,9 +930,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsetsDirectional.fromSTEB(8 + indent, 3, 8, 1),
+          padding: const EdgeInsets.symmetric(vertical: 2),
           child: Material(
-            type: MaterialType.transparency,
+            color: active ? const Color(0xff2b352e) : const Color(0xff2c302e),
+            shape: active
+                ? const BorderDirectional(start: BorderSide(color: green, width: 3))
+                : null,
             child: Semantics(
               header: true,
               expanded: expanded,
@@ -952,7 +955,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                   minVerticalPadding: 1,
                   minLeadingWidth: 19,
                   horizontalTitleGap: 7,
-                  contentPadding: const EdgeInsetsDirectional.only(start: 8, end: 4),
+                  contentPadding: EdgeInsetsDirectional.only(start: 16 + indent, end: 12),
                   leading: Icon(
                     expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
                     color: headerColor,
