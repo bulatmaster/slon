@@ -298,8 +298,14 @@ void main() {
     );
     await tester.tap(group);
     await tester.pumpAndSettle();
+    expect(rowTitle, findsOneWidget);
+    await tester.tap(find.byIcon(Icons.expand_more));
+    await tester.pumpAndSettle();
     expect(rowTitle, findsNothing);
     expect(find.byIcon(Icons.folder_outlined), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.chevron_right));
+    await tester.pumpAndSettle();
+    expect(rowTitle, findsOneWidget);
     connection.controlling = false;
     connection.emit();
     await tester.pumpAndSettle();

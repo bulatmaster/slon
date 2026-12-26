@@ -77,6 +77,8 @@ class Workspace extends StatefulWidget {
   State<Workspace> createState() => _WorkspaceState();
 }
 
+enum _FolderAction { collapseAll, expandAll }
+
 class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   late final connection = widget.connection ?? (defaultTargetPlatform == TargetPlatform.linux ? LocalConnection() : SlonConnection());
   final scaffold = GlobalKey<ScaffoldState>();
@@ -157,6 +159,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
   }
 
   final collapsed = <String>{};
+  final revealedBySearch = <String>{};
   String query = '';
   double fontSize = defaultTargetPlatform == TargetPlatform.linux ? 15 : 12;
   bool desktopSidebar = true;
@@ -890,13 +893,25 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
     }
   }
 
+  void applyFolderAction(_FolderAction action, Iterable<String> groups) {
+    setState(() {
+      revealedBySearch.clear();
+      collapsed.clear();
+      if (action == _FolderAction.collapseAll) {
+        collapsed.addAll(groups);
+        collapsed.remove(connection.current?['group']);
+      }
+    });
+    revealActiveInSidebar();
+  }
+
   Widget drawerProject(
     String group,
     List<Map<String, dynamic>> rows,
     Map<String, List<Map<String, dynamic>>> groups,
   ) {
     final active = rows.any((row) => row['active'] == true);
-    final expanded = !collapsed.contains(group);
+    final expanded = !collapsed.contains(group) || revealedBySearch.contains(group);
     final path = '${rows.first['path']}';
     final tagId = rows.first['tag'] as String? ?? '';
     final tag = tagColors[tagId];
@@ -915,7 +930,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Padding(
-          padding: EdgeInsetsDirectional.fromSTEB(8 + indent, 5, 8, 2),
+          padding: EdgeInsetsDirectional.fromSTEB(8 + indent, 3, 8, 1),
           child: Material(
             color: active ? const Color(0xff303b31) : const Color(0xff2c302d),
             borderRadius: BorderRadius.circular(7),
@@ -924,11 +939,11 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               expanded: expanded,
               child: ListTile(
                 dense: true,
-                minTileHeight: 34,
+                minTileHeight: 26,
                 minVerticalPadding: 1,
                 minLeadingWidth: 19,
                 horizontalTitleGap: 7,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 8),
+                contentPadding: const EdgeInsetsDirectional.only(start: 8, end: 4),
                 leading: Icon(
                   expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
                   color: headerColor,
@@ -969,17 +984,27 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                         color: Colors.white54,
                       ),
                     ),
-                    const SizedBox(width: 7),
-                    Icon(
-                      expanded ? Icons.expand_more : Icons.chevron_right,
-                      color: headerColor,
-                      size: 16,
+                    const SizedBox(width: 3),
+                    SizedBox.square(
+                      dimension: 24,
+                      child: IconButton(
+                        padding: EdgeInsets.zero,
+                        tooltip: expanded ? 'Свернуть папку' : 'Развернуть папку',
+                        icon: Icon(expanded ? Icons.expand_more : Icons.chevron_right),
+                        iconSize: 16,
+                        color: headerColor,
+                        onPressed: () => setState(() {
+                          revealedBySearch.remove(group);
+                          if (expanded) {
+                            collapsed.add(group);
+                          } else {
+                            collapsed.remove(group);
+                          }
+                        }),
+                      ),
                     ),
                   ],
                 ),
-                onTap: () => setState(() {
-                  if (!collapsed.remove(group)) collapsed.add(group);
-                }),
                 onLongPress: canTag
                     ? () => chooseTag(
                         group,
@@ -991,7 +1016,7 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             ),
           ),
         ),
-        if (expanded || query.isNotEmpty)
+        if (expanded)
           for (final row in rows)
             if ('${row['title']} $group'.toLowerCase().contains(query))
               drawerSession(row, indent),
@@ -1084,21 +1109,47 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
               padding: const EdgeInsets.fromLTRB(10, 4, 8, 4),
               child: Row(
                 children: [
-                  const Text(
-                    '>S_',
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 23,
-                      fontWeight: FontWeight.bold,
-                      color: green,
+                  const Expanded(
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      alignment: Alignment.centerLeft,
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '>S_',
+                            style: TextStyle(
+                              fontFamily: 'monospace',
+                              fontSize: 23,
+                              fontWeight: FontWeight.bold,
+                              color: green,
+                            ),
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'SLON',
+                            style: TextStyle(fontSize: 19, letterSpacing: 3),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  SizedBox.square(
+                    dimension: 32,
+                    child: PopupMenuButton<_FolderAction>(
+                      tooltip: 'Действия с папками',
+                      enabled: !groupByActivity && groups.isNotEmpty,
+                      icon: const Icon(Icons.more_vert, size: 20),
+                      padding: EdgeInsets.zero,
+                      position: PopupMenuPosition.under,
+                      onSelected: (action) => applyFolderAction(action, names),
+                      itemBuilder: (_) => const [
+                        PopupMenuItem(value: _FolderAction.collapseAll, child: Text('Свернуть все')),
+                        PopupMenuItem(value: _FolderAction.expandAll, child: Text('Развернуть все')),
+                      ],
                     ),
                   ),
                   const SizedBox(width: 4),
-                  const Text(
-                    'SLON',
-                    style: TextStyle(fontSize: 19, letterSpacing: 3),
-                  ),
-                  const Spacer(),
                   ToggleButtons(
                     isSelected: [!groupByActivity, groupByActivity],
                     onPressed: (index) => setGrouping(index == 1),
@@ -1144,7 +1195,12 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                     vertical: 8,
                   ),
                 ),
-                onChanged: (v) => setState(() => query = v.toLowerCase()),
+                onChanged: (v) => setState(() {
+                  query = v.toLowerCase();
+                  // Reveal matches until the user explicitly folds a folder.
+                  revealedBySearch.clear();
+                  if (query.isNotEmpty) revealedBySearch.addAll(collapsed);
+                }),
               ),
             ),
             const SizedBox(height: 6),

@@ -115,6 +115,50 @@ void main() {
     expect(calls, contains('drag'));
     expect(connection.controlling, isFalse);
   });
+  testWidgets('Folder menu keeps the active project open and works during search', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final connection = SidebarConnection()
+      ..windows = List.generate(3, (i) => {
+        'id': '@$i', 'title': 'Session $i', 'group': 'Folder $i',
+        'path': '/folder$i', 'active': i == 1,
+      });
+    await tester.pumpWidget(MaterialApp(theme: slonTheme(), home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    final drawer = find.byType(Drawer);
+    Finder inside(Finder finder) => find.descendant(of: drawer, matching: finder);
+    Finder row(int i) => inside(find.text('Session $i'));
+    final menu = inside(find.byIcon(Icons.more_vert));
+    expect(tester.getCenter(menu).dx, lessThan(tester.getTopLeft(inside(find.byType(ToggleButtons))).dx));
+    Future<void> choose(String command) async {
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(command));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.tap(inside(find.byIcon(Icons.expand_more)).at(1));
+    await tester.pumpAndSettle();
+    expect(row(1), findsNothing);
+    await choose('Свернуть все');
+    expect(row(0), findsNothing);
+    expect(row(1), findsOneWidget);
+    expect(row(2), findsNothing);
+    await tester.enterText(inside(find.byType(TextField)), 'Session');
+    await tester.pumpAndSettle();
+    expect(row(0), findsOneWidget);
+    await choose('Свернуть все');
+    expect(row(0), findsNothing);
+    expect(row(1), findsOneWidget);
+    expect(row(2), findsNothing);
+    await choose('Развернуть все');
+    await tester.enterText(inside(find.byType(TextField)), '');
+    await tester.pumpAndSettle();
+    for (var i = 0; i < 3; i++) {
+      expect(row(i), findsOneWidget);
+    }
+  });
   testWidgets('Desktop sidebar reveals switched tabs without overriding manual scrolling', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
     debugDefaultTargetPlatformOverride = TargetPlatform.linux;
@@ -145,7 +189,17 @@ void main() {
     connection.select(1);
     await tester.pumpAndSettle();
     visible(1);
-    await tester.tap(find.descendant(of: drawer, matching: find.text('Project')).first);
+    final header = find.ancestor(
+      of: find.descendant(of: drawer, matching: find.text('Project')),
+      matching: find.byType(ListTile),
+    );
+    expect(tester.getSize(header).height, lessThanOrEqualTo(26));
+    for (final target in [find.text('Project'), find.byIcon(Icons.folder_open_outlined), find.text('30')]) {
+      await tester.tap(find.descendant(of: header, matching: target));
+      await tester.pumpAndSettle();
+      expect(row(24), findsOneWidget);
+    }
+    await tester.tap(find.descendant(of: header, matching: find.byIcon(Icons.expand_more)));
     await tester.pumpAndSettle();
     expect(row(24), findsNothing);
     connection.select(24);
