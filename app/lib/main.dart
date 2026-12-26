@@ -937,74 +937,9 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
             child: Semantics(
               header: true,
               expanded: expanded,
-              child: ListTile(
-                dense: true,
-                minTileHeight: 26,
-                minVerticalPadding: 1,
-                minLeadingWidth: 19,
-                horizontalTitleGap: 7,
-                contentPadding: const EdgeInsetsDirectional.only(start: 8, end: 4),
-                leading: Icon(
-                  expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
-                  color: headerColor,
-                  size: 17,
-                ),
-                title: Row(
-                  children: [
-                    if (tag != null) ...[
-                      Icon(
-                        Icons.circle,
-                        color: tag.$2,
-                        size: 9,
-                        semanticLabel: tag.$1,
-                      ),
-                      const SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        group,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: headerColor,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                trailing: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      '${rows.length}',
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: Colors.white54,
-                      ),
-                    ),
-                    const SizedBox(width: 3),
-                    SizedBox.square(
-                      dimension: 24,
-                      child: IconButton(
-                        padding: EdgeInsets.zero,
-                        tooltip: expanded ? 'Свернуть папку' : 'Развернуть папку',
-                        icon: Icon(expanded ? Icons.expand_more : Icons.chevron_right),
-                        iconSize: 16,
-                        color: headerColor,
-                        onPressed: () => setState(() {
-                          revealedBySearch.remove(group);
-                          if (expanded) {
-                            collapsed.add(group);
-                          } else {
-                            collapsed.remove(group);
-                          }
-                        }),
-                      ),
-                    ),
-                  ],
-                ),
+              // Keep tag editing separate from ListTile's hover and press effects.
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
                 onLongPress: canTag
                     ? () => chooseTag(
                         group,
@@ -1012,6 +947,75 @@ class _WorkspaceState extends State<Workspace> with WidgetsBindingObserver {
                         (tag) => connection.setProjectTag(group, tag),
                       )
                     : null,
+                child: ListTile(
+                  dense: true,
+                  minTileHeight: 26,
+                  minVerticalPadding: 1,
+                  minLeadingWidth: 19,
+                  horizontalTitleGap: 7,
+                  contentPadding: const EdgeInsetsDirectional.only(start: 8, end: 4),
+                  leading: Icon(
+                    expanded ? Icons.folder_open_outlined : Icons.folder_outlined,
+                    color: headerColor,
+                    size: 17,
+                  ),
+                  title: Row(
+                    children: [
+                      if (tag != null) ...[
+                        Icon(
+                          Icons.circle,
+                          color: tag.$2,
+                          size: 9,
+                          semanticLabel: tag.$1,
+                        ),
+                        const SizedBox(width: 6),
+                      ],
+                      Flexible(
+                        child: Text(
+                          group,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 13,
+                            color: headerColor,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        '${rows.length}',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: Colors.white54,
+                        ),
+                      ),
+                      const SizedBox(width: 3),
+                      SizedBox.square(
+                        dimension: 24,
+                        child: IconButton(
+                          padding: EdgeInsets.zero,
+                          tooltip: expanded ? 'Свернуть папку' : 'Развернуть папку',
+                          icon: Icon(expanded ? Icons.expand_more : Icons.chevron_right),
+                          iconSize: 16,
+                          color: headerColor,
+                          onPressed: () => setState(() {
+                            revealedBySearch.remove(group);
+                            if (expanded) {
+                              collapsed.add(group);
+                            } else {
+                              collapsed.remove(group);
+                            }
+                          }),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
             ),
           ),

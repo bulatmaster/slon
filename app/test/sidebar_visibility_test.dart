@@ -1,4 +1,6 @@
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -114,6 +116,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(calls, contains('drag'));
     expect(connection.controlling, isFalse);
+  });
+  testWidgets('Taggable folder stays visually still on mouse hover and click', (tester) async {
+    FlutterSecureStorage.setMockInitialValues({});
+    debugDefaultTargetPlatformOverride = TargetPlatform.linux;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final connection = SidebarConnection();
+    connection.windows = [connection.windows.first..['canTag'] = true];
+    await tester.pumpWidget(MaterialApp(theme: slonTheme(), home: Workspace(connection: connection)));
+    await tester.pumpAndSettle();
+    final drawer = find.byType(Drawer);
+    final title = find.descendant(of: drawer, matching: find.text('Project'));
+    final position = tester.getCenter(title);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer();
+    addTearDown(mouse.removePointer);
+    final tracker = RendererBinding.instance.mouseTracker;
+    final idle = await tester.runAsync(() => captureImage(tester.element(title)));
+    addTearDown(idle!.dispose);
+
+    await mouse.moveTo(position);
+    await tester.pumpAndSettle();
+    expect(tracker.debugDeviceActiveCursor(1), SystemMouseCursors.basic);
+    await expectLater(title, matchesReferenceImage(idle));
+    await mouse.down(position);
+    await tester.pump(const Duration(milliseconds: 150));
+    await expectLater(title, matchesReferenceImage(idle));
+    await mouse.up();
+    await tester.pump(const Duration(milliseconds: 50));
+    await expectLater(title, matchesReferenceImage(idle));
+
+    final arrow = find.descendant(of: drawer, matching: find.byIcon(Icons.expand_more));
+    await mouse.moveTo(tester.getCenter(arrow));
+    await mouse.down(tester.getCenter(arrow));
+    await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: drawer, matching: find.byIcon(Icons.chevron_right)), findsOneWidget);
   });
   testWidgets('Folder menu keeps the active project open and works during search', (tester) async {
     FlutterSecureStorage.setMockInitialValues({});
